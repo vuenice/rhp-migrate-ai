@@ -957,6 +957,8 @@ def start_server_command(
     """Launch the rhp-migrate-ai FastAPI backend server."""
     from rhp_migrate.server.main import run
 
+import utils.transport
+import utils.session
     console.print(f"[bold green]Starting rhp-migrate-ai API server on[/bold green] [cyan]http://{host}:{port}[/cyan]...")
     run(host=host, port=port, reload=reload)
 

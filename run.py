@@ -10,6 +10,8 @@ import sys
 import time
 from pathlib import Path
 
+import utils.transport
+import utils.session
 ROOT = Path(__file__).parent.resolve()
 os.environ["NO_PROXY"] = "localhost,127.0.0.1,::1,0.0.0.0"
 os.environ["no_proxy"] = "localhost,127.0.0.1,::1,0.0.0.0"
