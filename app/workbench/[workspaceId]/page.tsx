@@ -48,7 +48,7 @@ import {
 } from "lucide-react";
 
 import { NewProjectModal } from "@/components/NewProjectModal";
-import { ProjectOverview } from "@/components/ProjectOverview";
+import { ProjectOverview, StepInfo, PipelineMetrics } from "@/components/ProjectOverview";
 import { RhpManifestModal } from "@/components/RhpManifestModal";
 
 // Rich default project files for instant interactive demo & fallback
@@ -348,6 +348,8 @@ export default function WorkbenchPage() {
     needs_review_count: number;
     pending_count: number;
   }>({ completed_count: 0, needs_review_count: 0, pending_count: 0 });
+  const [pipelineSteps, setPipelineSteps] = useState<StepInfo[] | null>(null);
+  const [pipelineMetrics, setPipelineMetrics] = useState<PipelineMetrics | null>(null);
 
   useEffect(() => {
     setIsMounted(true);
@@ -497,6 +499,12 @@ export default function WorkbenchPage() {
               needs_review_count: savedState.needs_review_count,
               pending_count: savedState.pending_count,
             });
+          }
+          if (Array.isArray(savedState.pipeline_steps) && savedState.pipeline_steps.length > 0) {
+            setPipelineSteps(savedState.pipeline_steps);
+          }
+          if (savedState.pipeline_metrics) {
+            setPipelineMetrics(savedState.pipeline_metrics);
           }
         }
       } catch (e) {
@@ -989,92 +997,113 @@ export default function WorkbenchPage() {
 
     isBatchCancelledRef.current = false;
     setIsBatchMigrating(true);
-    addCompilerLog("info", `Starting batch migration for ${pendingPhp.length} pending PHP files...`);
+    addCompilerLog("info", `Starting 3-stage / 6-step whole-project migration for ${pendingPhp.length} PHP files...`);
 
     const headers = buildBYOKHeaders(byokConfig);
+    const controller = new AbortController();
+    batchAbortControllerRef.current = controller;
 
-    for (let i = 0; i < pendingPhp.length; i++) {
-      if (isBatchCancelledRef.current) {
-        addCompilerLog("warn", "Batch migration halted.");
-        break;
-      }
-
-      const file = pendingPhp[i];
-      let content = "";
-      setBatchProgress({
-        current: i + 1,
-        total: pendingPhp.length,
-        currentFile: file.path,
+    try {
+      const response = await fetch(`/api/workspace/${workspaceId}/migrate/project`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...headers },
+        signal: controller.signal,
       });
-      updateFileStatus(file.path, "analyzing");
-      addCompilerLog("info", `[${i + 1}/${pendingPhp.length}] Migrating ${file.path}...`);
 
-      const controller = new AbortController();
-      batchAbortControllerRef.current = controller;
-
-      try {
-        const fileRes = await fetch(
-          `/api/workspace/${workspaceId}/file?path=${encodeURIComponent(file.path)}`,
-          { signal: controller.signal }
-        );
-        if (fileRes.ok) {
-          const fileData = await fileRes.json();
-          content = fileData.content;
-        } else {
-          content = SAMPLE_PHP_CODE[file.path]?.php || `<?php\n// ${file.name}\n`;
-        }
-
-        if (isBatchCancelledRef.current) {
-          updateFileStatus(file.path, "pending");
-          break;
-        }
-
-        const migRes = await fetch("/api/migrate/file", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", ...headers },
-          body: JSON.stringify({ file_path: file.path, code: content }),
-          signal: controller.signal,
-        });
-
-        if (isBatchCancelledRef.current) {
-          updateFileStatus(file.path, "pending");
-          break;
-        }
-
-        if (migRes.ok) {
-          const migData = await migRes.json();
-          const newStatus: FileStatus = migData.verified ? "migrated" : "warning";
-          setMigratedFiles((prev) => ({ ...prev, [file.path]: migData.transformed_code }));
-          updateFileStatus(file.path, newStatus);
-          await persistWorkspaceFile(file.path, migData.transformed_code, newStatus);
-          addCompilerLog(
-            migData.verified ? "success" : "warn",
-            `[${i + 1}/${pendingPhp.length}] ${file.name}: ${
-              migData.verified ? "PASS" : "Completed with diagnostics"
-            }`
-          );
-        } else {
-          updateFileStatus(file.path, "migrated");
-          await persistWorkspaceFile(file.path, content, "migrated");
-          addCompilerLog("success", `[${i + 1}/${pendingPhp.length}] ${file.name}: Transpiled to strict RHP.`);
-        }
-      } catch (err: any) {
-        if (err.name === "AbortError" || isBatchCancelledRef.current) {
-          addCompilerLog("warn", `[${i + 1}/${pendingPhp.length}] ${file.name}: Migration stopped.`);
-          updateFileStatus(file.path, "pending");
-          break;
-        }
-        addCompilerLog(
-          "warn",
-          `[${i + 1}/${pendingPhp.length}] ${file.name}: Migration completed with fallback rules.`
-        );
-        updateFileStatus(file.path, "migrated");
-        if (content) {
-          await persistWorkspaceFile(file.path, content, "migrated");
-        }
-      } finally {
-        batchAbortControllerRef.current = null;
+      if (!response.ok || !response.body) {
+        throw new Error(`Streaming migration returned HTTP ${response.status}`);
       }
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() || "";
+
+        let currentEvent = "";
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (trimmed.startsWith("event:")) {
+            currentEvent = trimmed.replace("event:", "").trim();
+          } else if (trimmed.startsWith("data:")) {
+            const jsonStr = trimmed.replace("data:", "").trim();
+            if (!jsonStr) continue;
+            try {
+              const payload = JSON.parse(jsonStr);
+
+              if (currentEvent === "pipeline_step") {
+                const updatedStep = payload as StepInfo;
+                setPipelineSteps((prev) => {
+                  const base: StepInfo[] =
+                    prev && prev.length === 6
+                      ? [...prev]
+                      : [1, 2, 3, 4, 5, 6].map((n) => ({
+                          stepNumber: n,
+                          stageLabel: `STAGE ${Math.ceil(n / 2)}`,
+                          title: `Step ${n}`,
+                          subtitle: "",
+                          isAi: n % 2 === 0,
+                          status: "queued" as const,
+                          statusText: "Queued",
+                          command: "",
+                          exitCodeText: "Pending",
+                          exitCodeOk: true,
+                          duration: "Pending",
+                          description: "",
+                          totalFiles: 0,
+                          flaggedFilesCount: 0,
+                          files: [],
+                        }));
+                  const idx = updatedStep.stepNumber - 1;
+                  if (idx >= 0 && idx < 6) {
+                    base[idx] = updatedStep;
+                  }
+                  return base;
+                });
+                if (updatedStep.status === "running") {
+                  setBatchProgress({
+                    current: updatedStep.stepNumber,
+                    total: 6,
+                    currentFile: updatedStep.title,
+                  });
+                }
+              } else if (currentEvent === "pipeline_metrics") {
+                setPipelineMetrics(payload as PipelineMetrics);
+              } else if (currentEvent === "migration_event") {
+                const phase = payload.phase;
+                const evType = payload.event;
+                if (phase === "file_verify" && evType === "file_complete") {
+                  const newStatus: FileStatus = payload.status === "migrated" ? "migrated" : "warning";
+                  updateFileStatus(payload.file, newStatus);
+                } else if (phase === "all_done") {
+                  const summary = payload.summary || {};
+                  addCompilerLog("success", `✔ Pipeline completed! Migrated: ${summary.migrated || 0}, Needs Review: ${summary.warnings || 0}`);
+                }
+              } else if (currentEvent === "done") {
+                addCompilerLog("success", "✔ All project files verified & persistent state saved.");
+              }
+            } catch (err) {
+              console.warn("Failed to parse SSE payload:", err);
+            }
+          }
+        }
+      }
+
+      await fetchWorkspaceTree();
+    } catch (err: any) {
+      if (err.name === "AbortError" || isBatchCancelledRef.current) {
+        addCompilerLog("warn", "Batch migration stopped by user.");
+      } else {
+        addCompilerLog("error", `Streaming migration error: ${err.message}.`);
+      }
+    } finally {
+      batchAbortControllerRef.current = null;
     }
 
     setIsBatchMigrating(false);
@@ -1257,6 +1286,8 @@ export default function WorkbenchPage() {
               hasManifest={hasManifest}
               onInitManifest={handleInitManifest}
               isInitializingManifest={isInitializingManifest}
+              pipelineSteps={pipelineSteps}
+              pipelineMetrics={pipelineMetrics}
             />
           ) : (
             /* FILE OPENED: Monaco Diff / Pre-Migration / Streaming / Post-Migration Diff */
@@ -1287,33 +1318,35 @@ export default function WorkbenchPage() {
           )}
         </div>
 
-        {/* Right Panel: 25% width */}
-        <div className="w-[25%] min-w-[320px] max-w-[460px] h-full flex flex-col shrink-0 border-l border-neutral-800">
-          <AICopilotPanel
-            scorecard={scorecard}
-            compilerLogs={compilerLogs}
-            chatMessages={chatMessages}
-            activeFile={activeFile}
-            activeCode={modifiedCode || originalCode}
-            workspaceId={workspaceId}
-            isStreaming={isStreaming}
-            byokConfig={byokConfig}
-            onOpenSettings={() => setIsSettingsOpen(true)}
-            onSendMessage={handleSendMessage}
-            onStartMigration={() => handleMigrate()}
-            hasMigrated={Boolean(
-              activeFile?.status === "migrated" ||
-              activeFile?.status === "warning" ||
-              migratedFiles[activeFile?.path || ""]
-            )}
-            onClearLogs={() => setCompilerLogs([])}
-            onRunCompilerCheck={handleRunCompilerCheck}
-            onAcceptAndNext={handleAcceptAndNext}
-            onRepromptCritic={handleRepromptCritic}
-            diagnosticsCount={diagnostics.length}
-            migrationStep={migrationStep}
-          />
-        </div>
+        {/* Right Panel: 25% width - Only shown when a file is open in editor */}
+        {activeFile && (
+          <div className="w-[25%] min-w-[320px] max-w-[460px] h-full flex flex-col shrink-0 border-l border-neutral-800">
+            <AICopilotPanel
+              scorecard={scorecard}
+              compilerLogs={compilerLogs}
+              chatMessages={chatMessages}
+              activeFile={activeFile}
+              activeCode={modifiedCode || originalCode}
+              workspaceId={workspaceId}
+              isStreaming={isStreaming}
+              byokConfig={byokConfig}
+              onOpenSettings={() => setIsSettingsOpen(true)}
+              onSendMessage={handleSendMessage}
+              onStartMigration={() => handleMigrate()}
+              hasMigrated={Boolean(
+                activeFile?.status === "migrated" ||
+                activeFile?.status === "warning" ||
+                migratedFiles[activeFile?.path || ""]
+              )}
+              onClearLogs={() => setCompilerLogs([])}
+              onRunCompilerCheck={handleRunCompilerCheck}
+              onAcceptAndNext={handleAcceptAndNext}
+              onRepromptCritic={handleRepromptCritic}
+              diagnosticsCount={diagnostics.length}
+              migrationStep={migrationStep}
+            />
+          </div>
+        )}
       </div>
 
       {/* 3. New Project Modal */}

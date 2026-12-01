@@ -1,33 +1,415 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useMemo, useState, useEffect } from "react";
 import {
   FolderGit2,
   Sparkles,
   Play,
   Layers,
-  FileCode2,
   CheckCircle2,
   AlertTriangle,
-  Clock,
   ArrowRight,
-  ShieldCheck,
-  FolderPlus,
   RefreshCw,
   Search,
   Zap,
-  Code,
-  FileText,
-  Boxes,
-  FileSpreadsheet,
-  HardDrive,
   Square,
+  ChevronDown,
+  ChevronRight,
+  ChevronLeft,
+  ExternalLink,
+  Brain,
+  AlertCircle,
+  FileCode2,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  BookOpen,
+  X,
 } from "lucide-react";
 
-import { FileItem, FileStatus } from "@/types/workbench";
+import { FileItem, ActiveRulesResponse } from "@/types/workbench";
+
+// ---------------------------------------------------------------------------
+// Type Definitions
+// ---------------------------------------------------------------------------
+
+export type StepState = "done" | "running" | "queued" | "issues" | "healed";
+
+export interface DiagnosticItem {
+  code: string;
+  line: number;
+  column: number;
+  severity: "error" | "warning";
+  message: string;
+  beforeSnippet?: string;
+  afterSnippet?: string;
+}
+
+export interface FileReport {
+  filePath: string;
+  psr4?: string;
+  errorCount: number;
+  warningCount: number;
+  diagnostics: DiagnosticItem[];
+}
+
+export interface StepInfo {
+  stepNumber: number;
+  stageLabel: string;
+  title: string;
+  subtitle: string;
+  isAi: boolean;
+  status: StepState;
+  statusText: string;
+  command: string;
+  exitCodeText: string;
+  exitCodeOk: boolean;
+  duration: string;
+  description: string;
+  totalFiles: number;
+  flaggedFilesCount: number;
+  files: FileReport[];
+  aiLogs?: Array<{
+    id: string;
+    unitName: string;
+    filePath: string;
+    model: string;
+    latency: string;
+    tokens: number;
+    cost: string;
+    whyUnsuccessful: string;
+    diffBefore: string;
+    diffAfter: string;
+    heuristicRule: string;
+  }>;
+}
+
+export interface PipelineMetrics {
+  totalScanned: number;
+  flaggedFiles: number;
+  astEdits: number;
+  aiCalls: number;
+}
+
+// ---------------------------------------------------------------------------
+// Initial Step Data
+// ---------------------------------------------------------------------------
+
+const INITIAL_STEPS: StepInfo[] = [
+  {
+    stepNumber: 1,
+    stageLabel: "STAGE 1",
+    title: "1. rhp migrate",
+    subtitle: "Whole Project",
+    isAi: false,
+    status: "queued",
+    statusText: "Queued",
+    command: "rhp migrate . --format=json",
+    exitCodeText: "Pending",
+    exitCodeOk: true,
+    duration: "Pending",
+    description:
+      "Deterministic AST and regex transformations executed across all project files simultaneously without AI overhead.",
+    totalFiles: 0,
+    flaggedFilesCount: 0,
+    files: [],
+  },
+  {
+    stepNumber: 2,
+    stageLabel: "STAGE 1 · AI",
+    title: "2. AI Migrate Healer",
+    subtitle: "Root-Cause Analysis",
+    isAi: true,
+    status: "queued",
+    statusText: "Queued",
+    command: "rhp-migrate-ai heal --stage=migrate --files=failing",
+    exitCodeText: "Awaiting Step 1",
+    exitCodeOk: true,
+    duration: "Pending",
+    description:
+      "Targeted LLM reasoning invoked strictly on files that failed Step 1. Pinpoints why migration was unsuccessful and repairs them.",
+    totalFiles: 0,
+    flaggedFilesCount: 0,
+    files: [],
+  },
+  {
+    stepNumber: 3,
+    stageLabel: "STAGE 2",
+    title: "3. rhp lint",
+    subtitle: "Whole Project (--fix)",
+    isAi: false,
+    status: "queued",
+    statusText: "Queued",
+    command: "rhp lint . --format=json --fix",
+    exitCodeText: "Awaiting Step 2",
+    exitCodeOk: true,
+    duration: "Pending",
+    description:
+      "Executes native linter across all project files to enforce casing, strict types, and RHP code style conventions.",
+    totalFiles: 0,
+    flaggedFilesCount: 0,
+    files: [],
+  },
+  {
+    stepNumber: 4,
+    stageLabel: "STAGE 2 · AI",
+    title: "4. AI Lint Healer",
+    subtitle: "Strict Types & Casing",
+    isAi: true,
+    status: "queued",
+    statusText: "Queued",
+    command: "rhp-migrate-ai heal --stage=lint --files=failing",
+    exitCodeText: "Awaiting Step 3",
+    exitCodeOk: true,
+    duration: "Pending",
+    description:
+      "AI explains why lint standards were violated and performs contract-safe method renaming and strict parameter specialization.",
+    totalFiles: 0,
+    flaggedFilesCount: 0,
+    files: [],
+  },
+  {
+    stepNumber: 5,
+    stageLabel: "STAGE 3",
+    title: "5. rhp build",
+    subtitle: "AOT Compiler Check",
+    isAi: false,
+    status: "queued",
+    statusText: "Queued",
+    command: "rhp build . --format=json",
+    exitCodeText: "Awaiting Step 4",
+    exitCodeOk: true,
+    duration: "Pending",
+    description:
+      "Runs ahead-of-time (AOT) type checking and compilation across all modules using native compiler binary.",
+    totalFiles: 0,
+    flaggedFilesCount: 0,
+    files: [],
+  },
+  {
+    stepNumber: 6,
+    stageLabel: "STAGE 3 · AI",
+    title: "6. AI Compiler Healer",
+    subtitle: "AOT Type Contracts",
+    isAi: true,
+    status: "queued",
+    statusText: "Queued",
+    command: "rhp-migrate-ai heal --stage=build",
+    exitCodeText: "Awaiting Step 5",
+    exitCodeOk: true,
+    duration: "Pending",
+    description:
+      "Compiler healing loop. If Step 5 builds with 0 errors, AI healing is automatically bypassed with zero token overhead.",
+    totalFiles: 0,
+    flaggedFilesCount: 0,
+    files: [],
+  },
+];
+
+const SIMULATED_STEPS: StepInfo[] = [
+  {
+    ...INITIAL_STEPS[0],
+    status: "issues",
+    statusText: "2 flagged",
+    exitCodeText: "1 (Diagnostics found)",
+    exitCodeOk: false,
+    duration: "1.42s",
+    totalFiles: 28,
+    flaggedFilesCount: 2,
+    files: [
+      {
+        filePath: "app/Services/PaymentService.php",
+        psr4: "App\\Services\\PaymentService",
+        errorCount: 1,
+        warningCount: 1,
+        diagnostics: [
+          {
+            code: "RHP-SYN-001",
+            line: 42,
+            column: 15,
+            severity: "error",
+            message:
+              "Parse error: unexpected token 'eval' — dynamic code evaluation is not supported in AOT compilation.",
+            beforeSnippet:
+              '- public function calculateFee(float $amount) {\n-     return eval("return \\$amount * 0.05;");\n- }',
+            afterSnippet:
+              "+ public function calculateFee(float $amount): float {\n+     return $amount * 0.05;\n+ }",
+          },
+          {
+            code: "RHP-TYP-003",
+            line: 78,
+            column: 9,
+            severity: "warning",
+            message:
+              "Parameter $amount has no type hint. Expected explicit (float|int) in strict RHP mode.",
+          },
+        ],
+      },
+      {
+        filePath: "app/Controllers/OrderController.php",
+        psr4: "App\\Controllers\\OrderController",
+        errorCount: 0,
+        warningCount: 1,
+        diagnostics: [
+          {
+            code: "RHP-TYP-001",
+            line: 15,
+            column: 4,
+            severity: "warning",
+            message:
+              "Untyped array $orderItems detected. Dict specialized structure recommended.",
+          },
+        ],
+      },
+    ],
+  },
+  {
+    ...INITIAL_STEPS[1],
+    status: "healed",
+    statusText: "2 healed",
+    exitCodeText: "0 (Clean)",
+    exitCodeOk: true,
+    duration: "2.10s",
+    totalFiles: 2,
+    flaggedFilesCount: 2,
+    aiLogs: [
+      {
+        id: "turn-1",
+        unitName: "PaymentService::calculateFee",
+        filePath: "app/Services/PaymentService.php",
+        model: "gemini-2.5-pro",
+        latency: "1.4s",
+        tokens: 620,
+        cost: "$0.0035",
+        whyUnsuccessful:
+          "The native deterministic `rhp migrate` tool could not safely rewrite dynamic `eval()` execution without semantic understanding of the mathematical formula. The AI engine diagnosed the eval arithmetic string, extracted static multiplier logic, and injected strict float parameter types.",
+        diffBefore:
+          '- public function calculateFee(float $amount) {\n-     return eval("return \\$amount * 0.05;");\n- }',
+        diffAfter:
+          "+ public function calculateFee(float $amount): float {\n+     return $amount * 0.05;\n+ }",
+        heuristicRule: "RHP-SYN-007 & RHP-UNSUP-001",
+      },
+    ],
+  },
+  {
+    ...INITIAL_STEPS[2],
+    status: "issues",
+    statusText: "2 flagged",
+    exitCodeText: "1 (Diagnostics found)",
+    exitCodeOk: false,
+    duration: "0.85s",
+    totalFiles: 28,
+    flaggedFilesCount: 2,
+    files: [
+      {
+        filePath: "app/Controllers/PostController.php",
+        psr4: "App\\Controllers\\PostController",
+        errorCount: 0,
+        warningCount: 2,
+        diagnostics: [
+          {
+            code: "RHP-LNT-001",
+            line: 24,
+            column: 12,
+            severity: "warning",
+            message: "Missing explicit parameter type hint $request on public method store().",
+            beforeSnippet: "- public function store($request) {",
+            afterSnippet: "+ public function store(Request $request): Response {",
+          },
+          {
+            code: "RHP-LNT-004",
+            line: 42,
+            column: 8,
+            severity: "warning",
+            message: "Non-standard method naming casing find_by_slug should use camelCase findBySlug.",
+          },
+        ],
+      },
+    ],
+  },
+  {
+    ...INITIAL_STEPS[3],
+    status: "healed",
+    statusText: "1 healed",
+    exitCodeText: "0 (Clean)",
+    exitCodeOk: true,
+    duration: "1.20s",
+    totalFiles: 2,
+    flaggedFilesCount: 2,
+    aiLogs: [
+      {
+        id: "turn-2",
+        unitName: "PostController::store",
+        filePath: "app/Controllers/PostController.php",
+        model: "gemini-2.5-pro",
+        latency: "1.2s",
+        tokens: 410,
+        cost: "$0.0022",
+        whyUnsuccessful:
+          "Static AST analysis shows calls to `$request->validated()`, confirming it requires a typed `Request` facade injection and a return type of `Response`.",
+        diffBefore:
+          "- public function store($request) {\n-     $data = $request->all();\n- }",
+        diffAfter:
+          "+ public function store(Request $request): Response {\n+     dict<string, mixed> $data = $request->validated();\n+ }",
+        heuristicRule: "RHP-TYP-003",
+      },
+    ],
+  },
+  {
+    ...INITIAL_STEPS[4],
+    status: "done",
+    statusText: "Clean",
+    exitCodeText: "0 (Clean)",
+    exitCodeOk: true,
+    duration: "2.85s",
+    totalFiles: 28,
+    flaggedFilesCount: 0,
+    files: [],
+  },
+  {
+    ...INITIAL_STEPS[5],
+    status: "done",
+    statusText: "Bypassed (0 errs)",
+    exitCodeText: "0 (Zero-token bypass)",
+    exitCodeOk: true,
+    duration: "0.00s",
+    totalFiles: 0,
+    flaggedFilesCount: 0,
+    files: [],
+  },
+];
+
+const DEFAULT_HEURISTICS = [
+  {
+    id: "RHP-SYN-007",
+    category: "Syntax",
+    title: "Prefix-Typed Variable Declarations",
+    rule: "Always emit C/Java-style prefix types (string $html = ...;). Never emit TypeScript colon typing ($html: string).",
+  },
+  {
+    id: "RHP-TYP-003",
+    category: "Type System",
+    title: "Array Polymorphism Disambiguation",
+    rule: "Sequential arrays become list<T> or T[]. Associative string-keyed maps become dict<string, T>. Never leave heterogeneous PHP arrays untyped.",
+  },
+  {
+    id: "RHP-MEM-002",
+    category: "Pipeline",
+    title: "Whole-Project Deterministic First",
+    rule: "Never call AI on clean files. Only files with exit code > 0 or diagnostics in rhp migrate, rhp lint, or rhp build receive LLM attention.",
+  },
+  {
+    id: "RHP-UNSUP-001",
+    category: "Unsupported",
+    title: "No Runtime Reflection or Eval",
+    rule: "Replace ReflectionClass and eval() with constructor dependency injection or typed static registries.",
+  },
+];
+
+const FILES_PER_PAGE = 10;
 
 interface ProjectOverviewProps {
   workspaceId: string;
+  projectName?: string;
   files: FileItem[];
   onSelectFile: (file: FileItem) => void;
   onStartMigration: (preferredFile?: FileItem) => void;
@@ -40,44 +422,75 @@ interface ProjectOverviewProps {
   hasManifest?: boolean | null;
   onInitManifest?: () => Promise<boolean | void>;
   isInitializingManifest?: boolean;
+  pipelineSteps?: StepInfo[] | null;
+  pipelineMetrics?: PipelineMetrics | null;
 }
 
 export function ProjectOverview({
   workspaceId,
+  projectName,
   files,
   onSelectFile,
-  onStartMigration,
   onBatchMigrate,
   onStopBatchMigrate,
   isBatchMigrating,
   batchProgress,
-  onRefreshTree,
-  onNewProject,
   hasManifest,
   onInitManifest,
   isInitializingManifest,
+  pipelineSteps,
+  pipelineMetrics,
 }: ProjectOverviewProps) {
-  const [searchQuery, setSearchQuery] = useState("");
-  const [filterCategory, setFilterCategory] = useState<string>("all");
+  const [selectedStepIndex, setSelectedStepIndex] = useState<number>(0);
+  const [activeTab, setActiveTab] = useState<"errors" | "ai_logs">("errors");
 
-  // Flatten all files
+  // Scalable filtering & pagination for 100+ issues
+  const [issueSearch, setIssueSearch] = useState<string>("");
+  const [severityFilter, setSeverityFilter] = useState<"all" | "error" | "warning">("all");
+  const [currentPage, setCurrentPage] = useState<number>(1);
+  const [expandedFiles, setExpandedFiles] = useState<Record<string, boolean>>({});
+
+  const [activeHeuristics, setActiveHeuristics] = useState(DEFAULT_HEURISTICS);
+  const [isLearningsDrawerOpen, setIsLearningsDrawerOpen] = useState<boolean>(false);
+  const [steps, setSteps] = useState<StepInfo[]>(
+    pipelineSteps && pipelineSteps.length > 0 ? pipelineSteps : INITIAL_STEPS
+  );
+  const [isSimulating, setIsSimulating] = useState<boolean>(false);
+
+  // Sync live pipeline steps from parent SSE stream
+  useEffect(() => {
+    if (pipelineSteps && pipelineSteps.length > 0) {
+      setSteps(pipelineSteps);
+      const runningIdx = pipelineSteps.findIndex((s) => s.status === "running");
+      if (runningIdx >= 0) {
+        setSelectedStepIndex(runningIdx);
+      }
+      const current = pipelineSteps[runningIdx >= 0 ? runningIdx : selectedStepIndex];
+      if (current?.files?.length) {
+        setExpandedFiles((prev) => {
+          const firstPath = current.files[0].filePath;
+          if (prev[firstPath] === undefined) {
+            return { ...prev, [firstPath]: true };
+          }
+          return prev;
+        });
+      }
+    }
+  }, [pipelineSteps]);
+
+  // Flatten files
   const allFiles = useMemo(() => {
     const list: FileItem[] = [];
     const traverse = (items: FileItem[]) => {
       for (const item of items) {
-        if (item.type === "file") {
-          list.push(item);
-        }
-        if (item.children) {
-          traverse(item.children);
-        }
+        if (item.type === "file") list.push(item);
+        if (item.children) traverse(item.children);
       }
     };
     traverse(files);
     return list;
   }, [files]);
 
-  // PHP / code files eligible for migration
   const phpFiles = useMemo(() => {
     return allFiles.filter(
       (f) =>
@@ -87,485 +500,844 @@ export function ProjectOverview({
     );
   }, [allFiles]);
 
-  // Statistics
   const stats = useMemo(() => {
-    const totalFiles = allFiles.length;
     const totalPhp = phpFiles.length;
-    const migrated = phpFiles.filter((f) => f.status === "migrated").length;
     const warnings = phpFiles.filter((f) => f.status === "warning").length;
-    const pending = totalPhp - migrated - warnings;
-    const progressPercent = totalPhp > 0 ? Math.round((migrated / totalPhp) * 100) : 0;
+    return { totalPhp, warnings };
+  }, [phpFiles]);
 
-    // Categories
-    const categories: Record<string, number> = {};
-    for (const f of phpFiles) {
-      const cat = f.classification || "General PHP";
-      categories[cat] = (categories[cat] || 0) + 1;
-    }
-
-    return {
-      totalFiles,
-      totalPhp,
-      migrated,
-      warnings,
-      pending,
-      progressPercent,
-      categories,
+  useEffect(() => {
+    let isCancelled = false;
+    const fetchHeuristics = async () => {
+      try {
+        const res = await fetch(
+          `/api/rules/active?workspace_id=${encodeURIComponent(workspaceId)}`
+        );
+        if (res.ok) {
+          const data: ActiveRulesResponse = await res.json();
+          if (!isCancelled && data.heuristics && data.heuristics.length > 0) {
+            const mapped = data.heuristics.map((h, i) => ({
+              id: `RHP-HEUR-${String(i + 1).padStart(3, "0")}`,
+              category: "Heuristic",
+              title: h.split(":")[0]?.replace(/\*\*/g, "") || "Learned Rule",
+              rule: h.split(":")[1]?.trim() || h,
+            }));
+            setActiveHeuristics(mapped);
+          }
+        }
+      } catch {
+        // Fallback preset
+      }
     };
-  }, [allFiles, phpFiles]);
+    fetchHeuristics();
+    return () => {
+      isCancelled = true;
+    };
+  }, [workspaceId]);
 
+  const activeStep = steps[selectedStepIndex] || steps[0];
 
-  // Filtered files for the table
+  const handleSelectStep = (idx: number) => {
+    setSelectedStepIndex(idx);
+    setCurrentPage(1);
+    setIssueSearch("");
+    setSeverityFilter("all");
+    if (steps[idx]?.isAi && steps[idx]?.aiLogs?.length) {
+      setActiveTab("ai_logs");
+    } else {
+      setActiveTab("errors");
+    }
+  };
+
+  // Filtered files & diagnostics (handles 100+ issues cleanly)
   const filteredFiles = useMemo(() => {
-    return phpFiles.filter((f) => {
-      const matchesSearch =
-        searchQuery === "" ||
-        f.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        f.path.toLowerCase().includes(searchQuery.toLowerCase());
+    const query = issueSearch.trim().toLowerCase();
+    return activeStep.files
+      .map((fileGroup) => {
+        const matchingDiags = fileGroup.diagnostics.filter((d) => {
+          const matchesSeverity =
+            severityFilter === "all" || d.severity === severityFilter;
+          const matchesQuery =
+            !query ||
+            fileGroup.filePath.toLowerCase().includes(query) ||
+            d.message.toLowerCase().includes(query) ||
+            d.code.toLowerCase().includes(query);
+          return matchesSeverity && matchesQuery;
+        });
 
-      const matchesCat =
-        filterCategory === "all" ||
-        (f.classification || "General PHP") === filterCategory;
+        const fileNameMatches = query && fileGroup.filePath.toLowerCase().includes(query);
+        if (matchingDiags.length === 0 && !fileNameMatches) return null;
+        if (severityFilter !== "all" && matchingDiags.length === 0) return null;
 
-      return matchesSearch && matchesCat;
-    });
-  }, [phpFiles, searchQuery, filterCategory]);
+        return {
+          ...fileGroup,
+          diagnostics: matchingDiags,
+          errorCount: matchingDiags.filter((d) => d.severity === "error").length,
+          warningCount: matchingDiags.filter((d) => d.severity === "warning").length,
+        };
+      })
+      .filter(Boolean) as FileReport[];
+  }, [activeStep.files, issueSearch, severityFilter]);
+
+  const totalCounts = useMemo(() => {
+    let errors = 0;
+    let warnings = 0;
+    for (const f of activeStep.files) {
+      for (const d of f.diagnostics) {
+        if (d.severity === "error") errors++;
+        else warnings++;
+      }
+    }
+    return { errors, warnings, total: errors + warnings };
+  }, [activeStep.files]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredFiles.length / FILES_PER_PAGE));
+  const paginatedFiles = useMemo(() => {
+    const start = (currentPage - 1) * FILES_PER_PAGE;
+    return filteredFiles.slice(start, start + FILES_PER_PAGE);
+  }, [filteredFiles, currentPage]);
+
+  const toggleAccordion = (path: string) => {
+    setExpandedFiles((prev) => ({
+      ...prev,
+      [path]: !prev[path],
+    }));
+  };
+
+  const setAllExpanded = (expand: boolean) => {
+    const next: Record<string, boolean> = {};
+    for (const f of paginatedFiles) {
+      next[f.filePath] = expand;
+    }
+    setExpandedFiles((prev) => ({ ...prev, ...next }));
+  };
+
+  const handleOpenFile = (path: string) => {
+    const found = allFiles.find((f) => f.path === path);
+    if (found) {
+      onSelectFile(found);
+    } else {
+      const name = path.split("/").pop() || path;
+      onSelectFile({
+        name,
+        path,
+        type: "file",
+        status: "warning",
+      });
+    }
+  };
+
+  const simulateRun = () => {
+    if (isSimulating) return;
+    setIsSimulating(true);
+
+    const clone = INITIAL_STEPS.map((s) => ({
+      ...s,
+      status: "queued" as StepState,
+      statusText: "Queued",
+    }));
+    clone[0].status = "running";
+    clone[0].statusText = "Running";
+    setSteps(clone);
+    setSelectedStepIndex(0);
+
+    let curr = 0;
+    const interval = setInterval(() => {
+      curr++;
+      if (curr < 6) {
+        setSteps((prev) => {
+          const next = [...prev];
+          next[curr - 1] = {
+            ...SIMULATED_STEPS[curr - 1],
+          };
+          next[curr] = {
+            ...next[curr],
+            status: "running",
+            statusText: "Running",
+          };
+          return next;
+        });
+        setSelectedStepIndex(curr);
+      } else {
+        setSteps((prev) => {
+          const next = [...prev];
+          next[5] = {
+            ...SIMULATED_STEPS[5],
+          };
+          return next;
+        });
+        setExpandedFiles({
+          "app/Services/PaymentService.php": true,
+          "app/Controllers/PostController.php": true,
+        });
+        setIsSimulating(false);
+        clearInterval(interval);
+      }
+    }, 1200);
+  };
+
+  const getStatusDot = (status: StepState) => {
+    switch (status) {
+      case "running":
+        return <span className="w-2 h-2 rounded-full bg-sky-400 animate-pulse" />;
+      case "issues":
+        return <span className="w-2 h-2 rounded-full bg-amber-400" />;
+      case "healed":
+      case "done":
+        return <span className="w-2 h-2 rounded-full bg-emerald-400" />;
+      default:
+        return <span className="w-2 h-2 rounded-full bg-neutral-600" />;
+    }
+  };
 
   return (
-    <div className="flex-1 flex flex-col h-full bg-neutral-950 overflow-y-auto">
-      {/* 1. Header Banner */}
-      <div className="border-b border-neutral-800 bg-gradient-to-b from-neutral-900/90 to-neutral-950 px-8 py-6">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="space-y-1.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 text-xs font-mono font-medium">
-                Project Overview
-              </span>
-              {hasManifest !== undefined && hasManifest !== null && (
-                hasManifest ? (
-                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 text-[11px] font-mono">
-                    <CheckCircle2 className="h-3 w-3" />
-                    rhp.toml active
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-500/10 text-amber-300 border border-amber-500/30 text-[11px] font-mono">
-                    <AlertTriangle className="h-3 w-3 text-amber-400" />
-                    rhp.toml missing
-                  </span>
-                )
-              )}
-            </div>
-            <h1 className="text-2xl font-bold tracking-tight text-neutral-100 flex items-center gap-2.5">
-              <span>Migrate PHP to RHP</span>
-              {stats.progressPercent === 100 && (
-                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 text-xs font-medium font-sans">
-                  <CheckCircle2 className="h-3.5 w-3.5" />
-                  Fully Migrated
-                </span>
-              )}
-            </h1>
-            <p className="text-xs text-neutral-400 max-w-xl leading-relaxed">
-              Analyze AST readiness, resolve strict type shapes, transpile PHP to compiled RHP, and verify output with ahead-of-time compiler checks.
-            </p>
-          </div>
-
-          {/* Action CTAs */}
-          <div className="flex items-center gap-3 shrink-0">
-            {/* Primary Migrate Project Button */}
-            <button
-              type="button"
-              onClick={onBatchMigrate}
-              disabled={isBatchMigrating || stats.pending === 0}
-              className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-medium text-xs shadow-[0_0_20px_rgba(16,185,129,0.25)] hover:shadow-[0_0_28px_rgba(16,185,129,0.4)] transition-all transform hover:-translate-y-0.5 active:translate-y-0 disabled:opacity-50"
-              title="Runs 'rhp migrate .' recursively across the entire project directory"
-            >
-              {isBatchMigrating ? (
-                <>
-                  <RefreshCw className="h-4 w-4 animate-spin text-emerald-200" />
-                  <span>Migrating Project ({batchProgress?.current || 0}/{batchProgress?.total || stats.totalPhp})...</span>
-                </>
-              ) : (
-                <>
-                  <Zap className="h-4 w-4 text-emerald-200" />
-                  <span>Migrate Project</span>
-                  <ArrowRight className="h-3.5 w-3.5 text-emerald-200" />
-                </>
-              )}
-            </button>
-
-            {/* Stop Migration Button on Dashboard */}
-            {isBatchMigrating && onStopBatchMigrate && (
-              <button
-                type="button"
-                onClick={onStopBatchMigrate}
-                className="flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-300 hover:text-rose-100 font-medium text-xs shadow-sm transition-all transform hover:-translate-y-0.5 active:translate-y-0 cursor-pointer"
-                title="Stop the ongoing project migration"
-              >
-                <Square className="h-3.5 w-3.5 fill-rose-400 text-rose-400" />
-                <span>Stop Migration</span>
-              </button>
-            )}
-          </div>
-        </div>
-
-
-        {/* Missing rhp.toml Scaffolding Alert */}
-        {hasManifest === false && (
-          <div className="mt-4 p-3.5 rounded-xl border border-amber-500/30 bg-amber-950/20 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 text-xs text-amber-200">
-              <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0" />
-              <span>
-                <strong>Project manifest (<code>rhp.toml</code>) is missing:</strong> Single-file migration (<code className="font-mono text-amber-300">rhp migrate --file=...</code>) strictly requires an <code className="font-mono">rhp.toml</code> manifest at the project root to map PSR-4 namespaces. Whole-project migration runs directly.
-              </span>
-            </div>
-            {onInitManifest && (
-              <button
-                type="button"
-                onClick={() => onInitManifest()}
-                disabled={isInitializingManifest}
-                className="px-3.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 font-medium text-xs transition-colors shrink-0 flex items-center gap-1.5 disabled:opacity-50"
-              >
-                {isInitializingManifest ? (
-                  <>
-                    <RefreshCw className="h-3.5 w-3.5 animate-spin text-amber-300" />
-                    <span>Initializing...</span>
-                  </>
-                ) : (
-                  <>
-                    <Sparkles className="h-3.5 w-3.5 text-amber-300" />
-                    <span>Initialize rhp.toml</span>
-                  </>
+    <div className="flex-1 flex flex-col h-full bg-[#0b0d12] text-neutral-200 overflow-y-auto font-sans">
+      <div className="max-w-[1520px] w-full mx-auto p-6 space-y-6">
+        {/* ------------------------------------------------------------------- */}
+        {/* 1. CLEAN HEADER & METRICS                                           */}
+        {/* ------------------------------------------------------------------- */}
+        <div className="grid grid-cols-1 lg:grid-cols-4 gap-4">
+          <div className="lg:col-span-3 p-5 rounded-xl bg-[#11131a] border border-neutral-800/80">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="space-y-1.5 max-w-2xl">
+                {(hasManifest !== false || projectName) && (
+                  <div className="flex items-center gap-2.5 text-xs text-neutral-400 font-mono">
+                    {hasManifest !== false && (
+                      <span className="text-neutral-500">rhp.toml active</span>
+                    )}
+                    {projectName && (
+                      <span className="text-neutral-400 flex items-center gap-1">
+                        {hasManifest !== false && "·"} <FolderGit2 className="h-3 w-3 text-neutral-400" /> {projectName}
+                      </span>
+                    )}
+                  </div>
                 )}
-              </button>
-            )}
-          </div>
-        )}
 
-        {/* Batch Migration Progress Banner (if active) */}
-        {isBatchMigrating && batchProgress && (
-          <div className="mt-4 p-3.5 rounded-xl border border-sky-500/30 bg-sky-950/20 space-y-2.5">
-            <div className="flex items-center justify-between text-xs font-mono">
-              <span className="text-sky-300 flex items-center gap-2">
-                <RefreshCw className="h-3.5 w-3.5 animate-spin text-sky-400" />
-                <span>Migrating:</span>
-                <span className="text-white font-semibold truncate max-w-sm">{batchProgress.currentFile}</span>
-              </span>
-              <div className="flex items-center gap-3">
-                <span className="text-neutral-400">
-                  File {batchProgress.current} of {batchProgress.total} ({Math.round((batchProgress.current / batchProgress.total) * 100)}%)
-                </span>
-                {onStopBatchMigrate && (
+                <h1 className="text-xl font-semibold tracking-tight text-neutral-100">
+                  Migrate PHP to RHP
+                </h1>
+                <p className="text-[13px] text-neutral-400 leading-relaxed">
+                  Deterministic CLI tools (<code className="text-neutral-300 bg-neutral-800/80 px-1.5 py-0.5 rounded text-xs font-mono">rhp migrate</code>,{" "}
+                  <code className="text-neutral-300 bg-neutral-800/80 px-1.5 py-0.5 rounded text-xs font-mono">rhp lint</code>,{" "}
+                  <code className="text-neutral-300 bg-neutral-800/80 px-1.5 py-0.5 rounded text-xs font-mono">rhp build</code>) run across the whole project first. AI is invoked only on files with errors or warnings.
+                </p>
+              </div>
+
+              {/* Action Buttons */}
+              <div className="flex items-center gap-2.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={onBatchMigrate}
+                  disabled={isBatchMigrating}
+                  className="flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-medium text-xs transition-colors disabled:opacity-50 cursor-pointer"
+                >
+                  {isBatchMigrating ? (
+                    <>
+                      <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                      <span>
+                        Migrating ({batchProgress?.current || 0}/{batchProgress?.total || 6})...
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <Zap className="h-3.5 w-3.5" />
+                      <span>Migrate Project</span>
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={simulateRun}
+                  disabled={isSimulating || isBatchMigrating}
+                  className="px-3.5 py-2 rounded-lg bg-neutral-800/90 hover:bg-neutral-800 border border-neutral-700/80 text-neutral-300 text-xs font-medium transition-colors cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <Play className="h-3 w-3 text-neutral-400" />
+                  <span>{isSimulating ? "Simulating..." : "Simulate"}</span>
+                </button>
+
+                {isBatchMigrating && onStopBatchMigrate && (
                   <button
                     type="button"
                     onClick={onStopBatchMigrate}
-                    className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-300 hover:text-rose-100 font-sans text-xs font-medium transition-colors cursor-pointer"
-                    title="Stop migration"
+                    className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-rose-400 text-xs font-medium transition-colors cursor-pointer"
                   >
-                    <Square className="h-3 w-3 fill-rose-400 text-rose-400" />
+                    <Square className="h-3 w-3 fill-rose-400" />
                     <span>Stop</span>
                   </button>
                 )}
               </div>
             </div>
-            <div className="h-2 w-full bg-neutral-800 rounded-full overflow-hidden">
-              <div
-                className="h-full bg-gradient-to-r from-sky-500 to-emerald-500 transition-all duration-300"
-                style={{ width: `${(batchProgress.current / batchProgress.total) * 100}%` }}
-              />
-            </div>
-          </div>
-        )}
-      </div>
 
-      {/* 2. Key Metrics Bar */}
-      <div className="px-8 py-5 border-b border-neutral-800/80 bg-neutral-900/30">
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-          {/* Card 1: Total Project Files */}
-          <div className="p-3.5 rounded-xl border border-neutral-800 bg-neutral-900/60">
-            <div className="flex items-center justify-between text-xs text-neutral-400 mb-1">
-              <span>Total Workspace Files</span>
-              <Boxes className="h-4 w-4 text-neutral-500" />
-            </div>
-            <div className="text-2xl font-bold text-neutral-100 font-mono">
-              {stats.totalFiles}
-            </div>
-            <div className="text-[11px] text-neutral-500 mt-1">
-              {stats.totalPhp} PHP / template files
-            </div>
-          </div>
-
-          {/* Card 2: Migrated Files */}
-          <div className="p-3.5 rounded-xl border border-neutral-800 bg-neutral-900/60">
-            <div className="flex items-center justify-between text-xs text-emerald-400 mb-1">
-              <span>Migrated &amp; Verified</span>
-              <ShieldCheck className="h-4 w-4 text-emerald-400" />
-            </div>
-            <div className="text-2xl font-bold text-emerald-400 font-mono">
-              {stats.migrated}
-              <span className="text-neutral-500 text-sm font-normal"> / {stats.totalPhp}</span>
-            </div>
-            <div className="text-[11px] text-neutral-400 mt-1">
-              {stats.progressPercent}% completion rate
-            </div>
+            {/* Missing rhp.toml Scaffolding Alert (Restored) */}
+            {hasManifest === false && (
+              <div className="mt-4 p-3.5 rounded-xl border border-amber-500/30 bg-amber-950/20 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 text-xs text-amber-200">
+                  <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0" />
+                  <span>
+                    <strong>Project manifest (<code>rhp.toml</code>) is missing:</strong> Single-file migration (<code className="font-mono text-amber-300">rhp migrate --file=...</code>) strictly requires an <code className="font-mono">rhp.toml</code> manifest at the project root to map PSR-4 namespaces. Whole-project migration runs directly.
+                  </span>
+                </div>
+                {onInitManifest && (
+                  <button
+                    type="button"
+                    onClick={() => onInitManifest()}
+                    disabled={isInitializingManifest}
+                    className="px-3.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 font-medium text-xs transition-colors shrink-0 flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                  >
+                    {isInitializingManifest ? (
+                      <>
+                        <RefreshCw className="h-3.5 w-3.5 animate-spin text-amber-300" />
+                        <span>Initializing...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Sparkles className="h-3.5 w-3.5 text-amber-300" />
+                        <span>Initialize rhp.toml</span>
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
-          {/* Card 3: Pending Files */}
-          <div className="p-3.5 rounded-xl border border-neutral-800 bg-neutral-900/60">
-            <div className="flex items-center justify-between text-xs text-neutral-400 mb-1">
-              <span>Pending Migration</span>
-              <Clock className="h-4 w-4 text-neutral-500" />
+          {/* Quick Metrics */}
+          <div className="grid grid-cols-2 gap-3 lg:col-span-1">
+            <div className="p-3.5 rounded-xl bg-[#11131a] border border-neutral-800/80 flex flex-col justify-between">
+              <span className="text-[11px] text-neutral-500">Total Scanned</span>
+              <div className="text-xl font-semibold font-mono text-neutral-100 mt-1">
+                {pipelineMetrics?.totalScanned ?? stats.totalPhp}
+              </div>
+              <span className="text-[11px] text-neutral-500 mt-1">PHP files</span>
             </div>
-            <div className="text-2xl font-bold text-neutral-200 font-mono">
-              {stats.pending}
+            <div className="p-3.5 rounded-xl bg-[#11131a] border border-neutral-800/80 flex flex-col justify-between">
+              <span className="text-[11px] text-neutral-500">Flagged Files</span>
+              <div className="text-xl font-semibold font-mono text-amber-400 mt-1">
+                {pipelineMetrics?.flaggedFiles ?? stats.warnings}
+              </div>
+              <span className="text-[11px] text-neutral-500 mt-1">Targeted AI</span>
             </div>
-            <div className="text-[11px] text-neutral-500 mt-1">
-              Awaiting AOT transpilation
+            <div className="p-3.5 rounded-xl bg-[#11131a] border border-neutral-800/80 flex flex-col justify-between">
+              <span className="text-[11px] text-neutral-500">AST Edits</span>
+              <div className="text-xl font-semibold font-mono text-neutral-100 mt-1">
+                {pipelineMetrics?.astEdits ?? 0}
+              </div>
+              <span className="text-[11px] text-neutral-500 mt-1">Deterministic</span>
             </div>
-          </div>
-
-          {/* Card 4: Diagnostics / Warnings */}
-          <div className="p-3.5 rounded-xl border border-neutral-800 bg-neutral-900/60">
-            <div className="flex items-center justify-between text-xs text-amber-400 mb-1">
-              <span>Requires Attention</span>
-              <AlertTriangle className="h-4 w-4 text-amber-400" />
-            </div>
-            <div className="text-2xl font-bold text-amber-400 font-mono">
-              {stats.warnings}
-            </div>
-            <div className="text-[11px] text-neutral-500 mt-1">
-              Manual hints / critic review
+            <div className="p-3.5 rounded-xl bg-[#11131a] border border-neutral-800/80 flex flex-col justify-between">
+              <span className="text-[11px] text-neutral-500">Cost Saved</span>
+              <div className="text-xl font-semibold font-mono text-emerald-400 mt-1">
+                {pipelineMetrics && pipelineMetrics.totalScanned > 0
+                  ? `${Math.max(0, Math.round(((pipelineMetrics.totalScanned - pipelineMetrics.flaggedFiles) / pipelineMetrics.totalScanned) * 100))}%`
+                  : "—"}
+              </div>
+              <span className="text-[11px] text-neutral-500 mt-1">vs eager AI</span>
             </div>
           </div>
         </div>
 
-        {/* Progress Bar */}
-        <div className="mt-4 space-y-1.5">
-          <div className="flex items-center justify-between text-xs text-neutral-400">
-            <span className="font-medium text-neutral-300">Overall Migration Progress</span>
-            <span className="font-mono text-emerald-400">{stats.progressPercent}%</span>
-          </div>
-          <div className="h-2 w-full bg-neutral-800 rounded-full overflow-hidden">
-            <div
-              className="h-full bg-gradient-to-r from-emerald-500 to-teal-400 transition-all duration-500 rounded-full"
-              style={{ width: `${stats.progressPercent}%` }}
-            />
-          </div>
-        </div>
-      </div>
-
-      {/* 3. Guide & Workflow Steps */}
-      <div className="px-8 py-5 border-b border-neutral-800/80 bg-neutral-950">
-        <h2 className="text-xs font-semibold uppercase tracking-wider text-neutral-400 mb-3">
-          How to Migrate Your Project
-        </h2>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-          <div className="p-3 rounded-lg border border-neutral-800 bg-neutral-900/40 space-y-1">
-            <div className="flex items-center gap-2 text-neutral-200 font-medium">
-              <span className="flex h-5 w-5 items-center justify-center rounded-full bg-emerald-500/20 text-emerald-400 text-[11px] font-bold">1</span>
-              <span>Select File or Click Start</span>
+        {/* ------------------------------------------------------------------- */}
+        {/* 2. 6-STEP PIPELINE RAIL + LEARNINGS BUTTON ABOVE IT                 */}
+        {/* ------------------------------------------------------------------- */}
+        <div className="space-y-2.5">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2 text-xs font-medium text-neutral-300">
+              <Layers className="w-3.5 h-3.5 text-neutral-400" />
+              <span>Pipeline Steps (6 Steps)</span>
+              <span className="text-neutral-500 font-normal">· Click any step to inspect</span>
             </div>
-            <p className="text-neutral-400 text-[11px] leading-relaxed pl-7">
-              Pick any PHP file from the table below or click &quot;Start Migration&quot; to open the first pending component.
-            </p>
-          </div>
+            <div className="flex items-center gap-4">
+              <div className="hidden sm:flex items-center gap-4 text-[11px] text-neutral-500">
+                <span className="flex items-center gap-1.5">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" /> Clean / Healed
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <span className="w-1.5 h-1.5 rounded-full bg-amber-400" /> Issues
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <span className="w-1.5 h-1.5 rounded-full bg-sky-400" /> Running
+                </span>
+              </div>
 
-          <div className="p-3 rounded-lg border border-neutral-800 bg-neutral-900/40 space-y-1">
-            <div className="flex items-center gap-2 text-neutral-200 font-medium">
-              <span className="flex h-5 w-5 items-center justify-center rounded-full bg-emerald-500/20 text-emerald-400 text-[11px] font-bold">2</span>
-              <span>Transpile &amp; Compiler Verify</span>
-            </div>
-            <p className="text-neutral-400 text-[11px] leading-relaxed pl-7">
-              AI applies strict prefix types, converts arrays to dicts, and runs compiler checks to ensure strict type safety.
-            </p>
-          </div>
-
-          <div className="p-3 rounded-lg border border-neutral-800 bg-neutral-900/40 space-y-1">
-            <div className="flex items-center gap-2 text-neutral-200 font-medium">
-              <span className="flex h-5 w-5 items-center justify-center rounded-full bg-emerald-500/20 text-emerald-400 text-[11px] font-bold">3</span>
-              <span>Review Diff &amp; Accept Next</span>
-            </div>
-            <p className="text-neutral-400 text-[11px] leading-relaxed pl-7">
-              Inspect side-by-side Monaco diffs, re-prompt with the Critic loop if needed, then advance to the next file.
-            </p>
-          </div>
-        </div>
-      </div>
-
-      {/* 4. Files List Table */}
-      <div className="flex-1 px-8 py-5 flex flex-col min-h-0">
-        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-          <div>
-            <h2 className="text-sm font-semibold text-neutral-200">
-              Project Components &amp; Files ({phpFiles.length})
-            </h2>
-            <p className="text-[11px] text-neutral-500">
-              Click any file to inspect code and begin migration
-            </p>
-          </div>
-
-          <div className="flex items-center gap-2.5">
-            {/* Category Filter */}
-            <div className="flex items-center gap-1 bg-neutral-900 p-0.5 rounded-lg border border-neutral-800 text-[11px]">
               <button
                 type="button"
-                onClick={() => setFilterCategory("all")}
-                className={`px-2.5 py-1 rounded-md transition-colors ${
-                  filterCategory === "all"
-                    ? "bg-neutral-800 text-white font-medium"
-                    : "text-neutral-400 hover:text-neutral-200"
-                }`}
+                onClick={() => setIsLearningsDrawerOpen(true)}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#11131a] hover:bg-neutral-800 border border-neutral-800 text-xs font-medium text-neutral-200 transition-colors cursor-pointer"
               >
-                All ({phpFiles.length})
+                <BookOpen className="w-3.5 h-3.5 text-neutral-400" />
+                <span>Learnings</span>
+                <span className="text-[11px] font-mono text-neutral-500">
+                  ({activeHeuristics.length})
+                </span>
               </button>
-              {Object.entries(stats.categories).map(([cat, count]) => (
+            </div>
+          </div>
+
+          <div className="bg-[#11131a] border border-neutral-800/80 rounded-xl p-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-6 gap-2.5">
+              {steps.map((step, idx) => {
+                const isSelected = selectedStepIndex === idx;
+                return (
+                  <button
+                    key={step.stepNumber}
+                    type="button"
+                    onClick={() => handleSelectStep(idx)}
+                    className={`p-3 rounded-lg border text-left transition-colors cursor-pointer ${
+                      isSelected
+                        ? "bg-neutral-800/80 border-neutral-500"
+                        : "bg-[#0d0f15] border-neutral-800/80 hover:border-neutral-700"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between text-[10px] font-mono mb-1.5">
+                      <span className="text-neutral-500">{step.stageLabel}</span>
+                      <span className="inline-flex items-center gap-1.5 text-neutral-300">
+                        {getStatusDot(step.status)}
+                        <span>{step.statusText}</span>
+                      </span>
+                    </div>
+                    <div className="text-xs font-semibold text-neutral-100 truncate">
+                      {step.title}
+                    </div>
+                    <div className="text-[11px] text-neutral-500 mt-0.5 truncate">
+                      {step.subtitle}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        {/* ------------------------------------------------------------------- */}
+        {/* 3. FULL-WIDTH STEP OUTPUT FEED                                      */}
+        {/* ------------------------------------------------------------------- */}
+        <div className="bg-[#11131a] border border-neutral-800/80 rounded-xl overflow-hidden flex flex-col w-full">
+          {/* Step Header & Tabs */}
+          <div className="p-5 border-b border-neutral-800/80 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="space-y-1 max-w-2xl">
+                <div className="flex items-center gap-2 text-xs font-mono text-neutral-400">
+                  <span>STEP {activeStep.stepNumber} OF 6</span>
+                  <span>·</span>
+                  <span>{activeStep.duration}</span>
+                </div>
+                <h2 className="text-base font-semibold text-neutral-100">
+                  {activeStep.title}
+                </h2>
+                <p className="text-[13px] text-neutral-400 leading-relaxed">
+                  {activeStep.description}
+                </p>
+              </div>
+
+              {/* Clean Segmented Tabs */}
+              <div className="flex items-center bg-[#0b0d12] p-1 rounded-lg border border-neutral-800 text-xs">
                 <button
-                  key={cat}
                   type="button"
-                  onClick={() => setFilterCategory(cat)}
-                  className={`px-2.5 py-1 rounded-md transition-colors ${
-                    filterCategory === cat
-                      ? "bg-neutral-800 text-white font-medium"
+                  onClick={() => setActiveTab("errors")}
+                  className={`px-3 py-1.5 rounded-md transition-colors cursor-pointer ${
+                    activeTab === "errors"
+                      ? "bg-neutral-800 text-neutral-100 font-medium"
                       : "text-neutral-400 hover:text-neutral-200"
                   }`}
                 >
-                  {cat} ({count})
+                  Output &amp; Issues ({totalCounts.total})
                 </button>
-              ))}
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("ai_logs")}
+                  className={`px-3 py-1.5 rounded-md transition-colors cursor-pointer ${
+                    activeTab === "ai_logs"
+                      ? "bg-neutral-800 text-neutral-100 font-medium"
+                      : "text-neutral-400 hover:text-neutral-200"
+                  }`}
+                >
+                  AI Reasoning ({activeStep.aiLogs?.length || 0})
+                </button>
+              </div>
             </div>
 
-            {/* Search Input */}
-            <div className="relative">
-              <Search className="h-3.5 w-3.5 text-neutral-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Filter files..."
-                className="pl-8 pr-3 py-1 text-xs rounded-lg bg-neutral-900 border border-neutral-800 text-neutral-200 placeholder-neutral-500 focus:outline-none focus:border-emerald-500 w-44"
-              />
+            {/* Command Strip */}
+            <div className="px-3 py-2 rounded-lg bg-[#090b10] border border-neutral-800/80 flex items-center justify-between text-xs font-mono">
+              <div className="flex items-center gap-2 text-neutral-300 truncate">
+                <span className="text-neutral-500">$</span>
+                <span>{activeStep.command}</span>
+              </div>
+              <span
+                className={`text-[11px] shrink-0 ${
+                  activeStep.exitCodeOk ? "text-emerald-400" : "text-amber-400"
+                }`}
+              >
+                exit {activeStep.exitCodeText}
+              </span>
             </div>
           </div>
-        </div>
 
-        {/* Files Table */}
-        <div className="flex-1 rounded-xl border border-neutral-800 bg-neutral-900/40 overflow-hidden flex flex-col">
-          <div className="overflow-x-auto overflow-y-auto flex-1">
-            <table className="w-full text-left text-xs text-neutral-300">
-              <thead className="bg-neutral-900/90 text-[11px] uppercase tracking-wider text-neutral-400 border-b border-neutral-800 sticky top-0 z-10">
-                <tr>
-                  <th className="py-2.5 px-4 font-medium">File Path</th>
-                  <th className="py-2.5 px-4 font-medium">Type</th>
-                  <th className="py-2.5 px-4 font-medium">Size</th>
-                  <th className="py-2.5 px-4 font-medium">Status</th>
-                  <th className="py-2.5 px-4 font-medium text-right">Action</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-neutral-800/60 font-mono">
-                {filteredFiles.length === 0 ? (
-                  <tr>
-                    <td colSpan={5} className="py-8 text-center text-neutral-500 font-sans">
-                      No matching files found.
-                    </td>
-                  </tr>
-                ) : (
-                  filteredFiles.map((file) => {
-                    const isPending = file.status !== "migrated" && file.status !== "warning";
-                    const isMigrated = file.status === "migrated";
-                    const isWarning = file.status === "warning";
+          {/* TAB 1: SCALABLE ISSUES LIST */}
+          {activeTab === "errors" && (
+            <div className="flex-1 flex flex-col">
+              {activeStep.files.length > 0 && (
+                <div className="px-5 py-3 border-b border-neutral-800/80 bg-[#0d0f15] flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 flex-1 min-w-[200px]">
+                    <div className="relative flex-1 max-w-xs">
+                      <Search className="h-3.5 w-3.5 text-neutral-500 absolute left-2.5 top-2" />
+                      <input
+                        type="text"
+                        value={issueSearch}
+                        onChange={(e) => {
+                          setIssueSearch(e.target.value);
+                          setCurrentPage(1);
+                        }}
+                        placeholder="Filter by file, code, or message..."
+                        className="w-full pl-8 pr-3 py-1.5 rounded-md bg-[#11131a] border border-neutral-800 text-xs text-neutral-200 placeholder-neutral-500 focus:outline-none focus:border-neutral-600"
+                      />
+                    </div>
+
+                    <div className="flex items-center gap-1 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSeverityFilter("all");
+                          setCurrentPage(1);
+                        }}
+                        className={`px-2.5 py-1 rounded-md cursor-pointer transition-colors ${
+                          severityFilter === "all"
+                            ? "bg-neutral-800 text-neutral-100"
+                            : "text-neutral-400 hover:text-neutral-200"
+                        }`}
+                      >
+                        All ({totalCounts.total})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSeverityFilter("error");
+                          setCurrentPage(1);
+                        }}
+                        className={`px-2.5 py-1 rounded-md cursor-pointer transition-colors ${
+                          severityFilter === "error"
+                            ? "bg-neutral-800 text-rose-400"
+                            : "text-neutral-400 hover:text-rose-300"
+                        }`}
+                      >
+                        Errors ({totalCounts.errors})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSeverityFilter("warning");
+                          setCurrentPage(1);
+                        }}
+                        className={`px-2.5 py-1 rounded-md cursor-pointer transition-colors ${
+                          severityFilter === "warning"
+                            ? "bg-neutral-800 text-amber-400"
+                            : "text-neutral-400 hover:text-amber-300"
+                        }`}
+                      >
+                        Warnings ({totalCounts.warnings})
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1 text-[11px] text-neutral-400">
+                    <button
+                      type="button"
+                      onClick={() => setAllExpanded(true)}
+                      className="px-2 py-1 rounded hover:bg-neutral-800 hover:text-neutral-200 flex items-center gap-1 cursor-pointer"
+                    >
+                      <ChevronsUpDown className="h-3 w-3" />
+                      <span>Expand</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAllExpanded(false)}
+                      className="px-2 py-1 rounded hover:bg-neutral-800 hover:text-neutral-200 flex items-center gap-1 cursor-pointer"
+                    >
+                      <ChevronsDownUp className="h-3 w-3" />
+                      <span>Collapse</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {paginatedFiles.length === 0 ? (
+                <div className="p-10 text-center space-y-1.5">
+                  <CheckCircle2 className="h-6 w-6 text-emerald-400 mx-auto opacity-80" />
+                  <div className="text-sm font-medium text-neutral-200">
+                    {activeStep.files.length === 0
+                      ? activeStep.status === "queued"
+                        ? "Step queued — click Migrate Project to run"
+                        : "No diagnostics in this step"
+                      : "No matching issues"}
+                  </div>
+                  <p className="text-xs text-neutral-500">
+                    {activeStep.files.length === 0
+                      ? activeStep.status === "queued"
+                        ? "Or click Simulate to preview the 6-step flow."
+                        : "Clean pass — no files required healing."
+                      : "Try clearing your search or severity filter."}
+                  </p>
+                </div>
+              ) : (
+                <div className="divide-y divide-neutral-800/80">
+                  {paginatedFiles.map((fileGroup) => {
+                    const isExpanded = Boolean(expandedFiles[fileGroup.filePath]);
+                    const issueCount =
+                      fileGroup.errorCount + fileGroup.warningCount;
 
                     return (
-                      <tr
-                        key={file.path}
-                        onClick={() => onSelectFile(file)}
-                        className="hover:bg-neutral-800/40 cursor-pointer transition-colors group"
-                      >
-                        <td className="py-2.5 px-4 font-mono text-neutral-200 group-hover:text-emerald-400 transition-colors">
-                          <div className="flex items-center gap-2">
-                            <FileCode2 className="h-3.5 w-3.5 text-sky-400 shrink-0" />
-                            <span className="truncate max-w-md">{file.path}</span>
+                      <div key={fileGroup.filePath} className="bg-[#11131a]">
+                        <div
+                          onClick={() => toggleAccordion(fileGroup.filePath)}
+                          className="px-5 py-3 flex items-center justify-between gap-3 hover:bg-neutral-800/40 cursor-pointer transition-colors"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            {isExpanded ? (
+                              <ChevronDown className="h-4 w-4 text-neutral-500 shrink-0" />
+                            ) : (
+                              <ChevronRight className="h-4 w-4 text-neutral-500 shrink-0" />
+                            )}
+                            <FileCode2 className="h-4 w-4 text-neutral-400 shrink-0" />
+                            <span className="font-mono text-xs font-medium text-neutral-100 truncate">
+                              {fileGroup.filePath}
+                            </span>
+                            <span className="text-[11px] font-mono text-neutral-500 shrink-0">
+                              ({issueCount})
+                            </span>
                           </div>
-                        </td>
-                        <td className="py-2.5 px-4">
-                          <span className="px-1.5 py-0.5 rounded text-[10px] font-sans uppercase font-medium bg-neutral-800 text-neutral-300 border border-neutral-700/60">
-                            {file.classification || "PHP"}
-                          </span>
-                        </td>
-                        <td className="py-2.5 px-4 text-neutral-500 text-[11px]">
-                          {file.size ? `${(file.size / 1024).toFixed(1)} KB` : "—"}
-                        </td>
-                        <td className="py-2.5 px-4">
-                          {isMigrated && (
-                            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-950/60 text-emerald-400 border border-emerald-800/60 text-[10px] font-sans">
-                              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                              Migrated (Verified)
-                            </span>
-                          )}
-                          {isWarning && (
-                            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-amber-950/60 text-amber-300 border border-amber-800/60 text-[10px] font-sans">
-                              <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
-                              Needs Review
-                            </span>
-                          )}
-                          {isPending && (
-                            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-neutral-800/60 text-neutral-400 border border-neutral-700/60 text-[10px] font-sans">
-                              <span className="h-1.5 w-1.5 rounded-full bg-neutral-500" />
-                              Pending
-                            </span>
-                          )}
-                        </td>
-                        <td className="py-2.5 px-4 text-right">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              if (isMigrated) {
-                                onSelectFile(file);
-                              } else {
-                                onStartMigration(file);
-                              }
-                            }}
-                            className={`px-3 py-1 rounded-md text-xs font-sans font-medium transition-colors ${
-                              isMigrated
-                                ? "bg-neutral-800 hover:bg-neutral-700 text-neutral-200"
-                                : "bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm"
-                            }`}
-                            title={isMigrated ? "Inspect side-by-side diff" : `Migrate ${file.name} (rhp migrate --file)`}
-                          >
-                            {isMigrated ? "View Diff" : "Migrate File"}
-                          </button>
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
 
-          {/* Table Footer with Summary and Download Status CSV */}
-          <div className="px-5 py-3 bg-neutral-900/80 border-t border-neutral-800 flex items-center justify-between text-xs text-neutral-400 shrink-0">
-            <div className="flex items-center gap-2">
-              <span className="font-mono text-[11px] text-neutral-500">
-                Showing {filteredFiles.length} of {phpFiles.length} files
-              </span>
-              {stats.migrated > 0 && (
-                <span className="text-[11px] text-emerald-400 font-mono">
-                  ({stats.migrated} migrated, {stats.warnings} review)
-                </span>
+                          <div className="flex items-center gap-3 shrink-0 text-[11px] font-mono">
+                            {fileGroup.errorCount > 0 && (
+                              <span className="text-rose-400">
+                                {fileGroup.errorCount} err
+                              </span>
+                            )}
+                            {fileGroup.warningCount > 0 && (
+                              <span className="text-amber-400">
+                                {fileGroup.warningCount} warn
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleOpenFile(fileGroup.filePath);
+                              }}
+                              className="text-neutral-400 hover:text-neutral-100 flex items-center gap-1 cursor-pointer pl-2"
+                            >
+                              <span>Open</span>
+                              <ExternalLink className="h-3 w-3" />
+                            </button>
+                          </div>
+                        </div>
+
+                        {isExpanded && fileGroup.diagnostics.length > 0 && (
+                          <div className="divide-y divide-neutral-800/50 bg-[#0d0f15] border-t border-neutral-800/60">
+                            {fileGroup.diagnostics.map((diag, dIdx) => (
+                              <div
+                                key={dIdx}
+                                className="pl-11 pr-5 py-3.5 space-y-2 hover:bg-neutral-900/40 transition-colors"
+                              >
+                                <div className="flex items-center justify-between gap-2 text-xs">
+                                  <div className="flex items-center gap-2.5 font-mono">
+                                    {diag.severity === "error" ? (
+                                      <span className="inline-flex items-center gap-1 text-rose-400 text-[11px] font-medium">
+                                        <AlertCircle className="h-3.5 w-3.5" />
+                                        error
+                                      </span>
+                                    ) : (
+                                      <span className="inline-flex items-center gap-1 text-amber-400 text-[11px] font-medium">
+                                        <AlertTriangle className="h-3.5 w-3.5" />
+                                        warning
+                                      </span>
+                                    )}
+                                    <span className="text-neutral-300">
+                                      Ln {diag.line}, Col {diag.column}
+                                    </span>
+                                    <span className="text-neutral-500">
+                                      {diag.code}
+                                    </span>
+                                  </div>
+
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenFile(fileGroup.filePath)}
+                                    className="text-[11px] font-mono text-neutral-500 hover:text-neutral-200 cursor-pointer"
+                                  >
+                                    Go to line →
+                                  </button>
+                                </div>
+
+                                <p className="text-[13px] text-neutral-300 leading-relaxed max-w-3xl">
+                                  {diag.message}
+                                </p>
+
+                                {diag.beforeSnippet && (
+                                  <pre className="p-3 rounded-md bg-[#090b10] border border-neutral-800/70 text-xs font-mono overflow-x-auto leading-relaxed">
+                                    <div className="text-rose-400/90">{diag.beforeSnippet}</div>
+                                    {diag.afterSnippet && (
+                                      <div className="text-emerald-400/90 mt-1">
+                                        {diag.afterSnippet}
+                                      </div>
+                                    )}
+                                  </pre>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {totalPages > 1 && (
+                <div className="px-5 py-3 border-t border-neutral-800/80 bg-[#0d0f15] flex items-center justify-between text-xs text-neutral-400">
+                  <span>
+                    Page {currentPage} of {totalPages} ({filteredFiles.length} files)
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                      disabled={currentPage === 1}
+                      className="p-1.5 rounded bg-neutral-800 hover:bg-neutral-700 disabled:opacity-40 cursor-pointer"
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                      disabled={currentPage === totalPages}
+                      className="p-1.5 rounded bg-neutral-800 hover:bg-neutral-700 disabled:opacity-40 cursor-pointer"
+                    >
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
               )}
             </div>
-            <a
-              href={`/api/workspace/${workspaceId}/csv?download=true`}
-              download={`migration_status_${workspaceId}.csv`}
-              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border border-sky-800/60 bg-sky-950/40 text-sky-300 hover:bg-sky-900/50 hover:text-sky-200 font-medium text-xs transition-colors shrink-0 shadow-sm"
-              title="Download migration_status.csv containing all project file information: which file needs review, which is migration complete"
-            >
-              <FileSpreadsheet className="h-3.5 w-3.5 text-sky-400" />
-              <span>Download Status CSV</span>
-            </a>
-          </div>
+          )}
+
+          {/* TAB 2: AI REASONING & LLM LOGS */}
+          {activeTab === "ai_logs" && (
+            <div className="divide-y divide-neutral-800/80">
+              {!activeStep.aiLogs || activeStep.aiLogs.length === 0 ? (
+                <div className="p-10 text-center space-y-1.5">
+                  <Brain className="h-6 w-6 text-neutral-500 mx-auto" />
+                  <div className="text-sm font-medium text-neutral-200">
+                    No AI logs for this step
+                  </div>
+                  <p className="text-xs text-neutral-500 max-w-md mx-auto">
+                    This is a deterministic CLI step or had 0 failing files requiring AI healing.
+                  </p>
+                </div>
+              ) : (
+                activeStep.aiLogs.map((log) => (
+                  <article key={log.id} className="p-6 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2.5">
+                        <span className="font-mono text-xs font-semibold text-neutral-100">
+                          {log.unitName}
+                        </span>
+                        <span className="text-xs font-mono text-neutral-500">
+                          {log.filePath}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2 text-[11px] font-mono text-neutral-500">
+                        <span>{log.model}</span>
+                        <span>·</span>
+                        <span>{log.latency}</span>
+                        <span>·</span>
+                        <span>{log.tokens} tok</span>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5 max-w-3xl">
+                      <div className="text-xs font-medium text-neutral-400">
+                        Why migration command was not successful
+                      </div>
+                      <p className="text-[13.5px] text-neutral-200 leading-relaxed">
+                        {log.whyUnsuccessful}
+                      </p>
+                    </div>
+
+                    <pre className="p-3.5 rounded-lg bg-[#090b10] border border-neutral-800/80 text-xs font-mono overflow-x-auto leading-relaxed">
+                      <div className="text-rose-400/90">{log.diffBefore}</div>
+                      <div className="text-emerald-400/90 mt-1">{log.diffAfter}</div>
+                    </pre>
+
+                    <div className="flex items-center justify-between text-xs text-neutral-500 font-mono pt-1">
+                      <span>Rule: {log.heuristicRule}</span>
+                      <span className="text-emerald-400">Verified ✓</span>
+                    </div>
+                  </article>
+                ))
+              )}
+            </div>
+          )}
         </div>
       </div>
+
+      {/* ------------------------------------------------------------------- */}
+      {/* LEARNINGS DRAWER                                                    */}
+      {/* ------------------------------------------------------------------- */}
+      {isLearningsDrawerOpen && (
+        <div
+          className="fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-xs"
+          onClick={() => setIsLearningsDrawerOpen(false)}
+        >
+          <div
+            className="w-full max-w-md bg-[#11131a] border-l border-neutral-800 h-full flex flex-col shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-5 border-b border-neutral-800/80 flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-semibold text-neutral-100 flex items-center gap-2">
+                  <BookOpen className="w-4 h-4 text-neutral-400" />
+                  <span>Learnings</span>
+                  <span className="text-xs font-mono text-neutral-500">
+                    ({activeHeuristics.length})
+                  </span>
+                </h3>
+                <p className="text-xs text-neutral-500 mt-0.5">
+                  System memory from <code className="text-neutral-400 font-mono">learnings.md</code>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsLearningsDrawerOpen(false)}
+                className="p-1.5 rounded-lg text-neutral-400 hover:text-neutral-100 hover:bg-neutral-800 transition-colors cursor-pointer"
+                title="Close Learnings"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto divide-y divide-neutral-800/70">
+              {activeHeuristics.map((h) => (
+                <div
+                  key={h.id}
+                  className="p-5 space-y-1.5 hover:bg-neutral-800/20 transition-colors"
+                >
+                  <div className="flex items-center justify-between text-[11px] font-mono">
+                    <span className="text-neutral-300 font-medium">{h.id}</span>
+                    <span className="text-neutral-500">{h.category}</span>
+                  </div>
+                  <div className="text-[13px] font-medium text-neutral-100">
+                    {h.title}
+                  </div>
+                  <p className="text-xs text-neutral-400 leading-relaxed">
+                    {h.rule}
+                  </p>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
