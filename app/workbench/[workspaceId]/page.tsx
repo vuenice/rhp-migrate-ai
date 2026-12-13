@@ -48,7 +48,7 @@ import {
 } from "lucide-react";
 
 import { NewProjectModal } from "@/components/NewProjectModal";
-import { ProjectOverview, StepInfo, PipelineMetrics } from "@/components/ProjectOverview";
+import { ProjectOverview, StepInfo, PipelineMetrics, INITIAL_STEPS } from "@/components/ProjectOverview";
 import { RhpManifestModal } from "@/components/RhpManifestModal";
 
 // Rich default project files for instant interactive demo & fallback
@@ -474,6 +474,28 @@ export default function WorkbenchPage() {
     [activeFile]
   );
 
+  // Batch-update all PHP files in the FileTree (e.g., turn dots blue during whole-project run)
+  const updateAllPhpFileStatuses = useCallback(
+    (nextStatus: FileStatus, onlyIfStatus?: FileStatus[]) => {
+      const isPhpFile = (name: string) =>
+        name.endsWith(".php") || name.endsWith(".phtml") || name.includes(".blade.php");
+      const updateNode = (items: FileItem[]): FileItem[] =>
+        items.map((item) => {
+          if (item.type === "file" && isPhpFile(item.name)) {
+            if (!onlyIfStatus || (item.status && onlyIfStatus.includes(item.status))) {
+              return { ...item, status: nextStatus };
+            }
+          }
+          if (item.children) {
+            return { ...item, children: updateNode(item.children) };
+          }
+          return item;
+        });
+      setFiles((prev) => updateNode(prev));
+    },
+    []
+  );
+
   // Load workspace file tree and restore saved state from FastAPI backend
   const fetchWorkspaceTree = useCallback(async () => {
     setIsTreeLoading(true);
@@ -517,13 +539,33 @@ export default function WorkbenchPage() {
         const data = await res.json();
         if (data.tree && Array.isArray(data.tree) && data.tree.length > 0) {
           const fileStatuses = savedState?.file_statuses || {};
+          const resolveNodeStatus = (nodePath: string, nodeType: string): FileStatus => {
+            if (nodeType !== "file") return "pending";
+            if (fileStatuses[nodePath]) {
+              return fileStatuses[nodePath] as FileStatus;
+            }
+            if (nodePath.endsWith(".rhp")) {
+              const bladePhpPath = nodePath.endsWith(".blade.rhp")
+                ? nodePath.replace(/\.blade\.rhp$/, ".blade.php")
+                : null;
+              if (bladePhpPath && fileStatuses[bladePhpPath]) {
+                return fileStatuses[bladePhpPath] as FileStatus;
+              }
+              const phpPath = nodePath.replace(/\.rhp$/, ".php");
+              if (fileStatuses[phpPath]) {
+                return fileStatuses[phpPath] as FileStatus;
+              }
+              return "migrated";
+            }
+            return "pending";
+          };
           const mapNode = (node: any): FileItem => ({
             name: node.name,
             path: node.path,
             type: node.type,
             size: node.size,
             classification: node.classification,
-            status: (fileStatuses[node.path] as FileStatus) || "pending",
+            status: resolveNodeStatus(node.path, node.type),
             children: node.children ? node.children.map(mapNode) : undefined,
           });
           const mapped = data.tree.map(mapNode);
@@ -690,12 +732,16 @@ export default function WorkbenchPage() {
       const res = await fetch(`/api/workspace/${workspaceId}/file?path=${encodeURIComponent(file.path)}`);
       if (res.ok) {
         const data = await res.json();
-        setOriginalCode(data.content);
+        const origText = data.original_content ?? data.content;
+        setOriginalCode(origText);
         setModifiedCode(migratedFiles[file.path] || data.content);
+        if (data.original_content != null && !migratedFiles[file.path]) {
+          setMigratedFiles((prev) => ({ ...prev, [file.path]: data.content }));
+        }
         addCompilerLog("info", `Loaded ${file.path} (${data.size} bytes).`);
 
         // Trigger AST analyze
-        runAstAnalysis(file.path, data.content);
+        runAstAnalysis(file.path, origText);
         return;
       }
     } catch {
@@ -972,8 +1018,25 @@ export default function WorkbenchPage() {
       batchAbortControllerRef.current = null;
     }
     setIsBatchMigrating(false);
+    updateAllPhpFileStatuses("pending", ["analyzing"]);
+    setPipelineSteps((prev) =>
+      prev
+        ? prev.map((s) =>
+            s.status === "running"
+              ? {
+                  ...s,
+                  status: "issues" as const,
+                  statusText: "Stopped",
+                  exitCodeText: "Cancelled",
+                  exitCodeOk: false,
+                  logs: [...(s.logs || []), "Migration stopped by user."],
+                }
+              : s
+          )
+        : prev
+    );
     addCompilerLog("warn", "Batch migration stopped by user.");
-  }, [addCompilerLog]);
+  }, [addCompilerLog, updateAllPhpFileStatuses]);
 
   // Action: Automated batch migration across all pending PHP files
   const handleBatchMigrate = async () => {
@@ -997,11 +1060,34 @@ export default function WorkbenchPage() {
 
     isBatchCancelledRef.current = false;
     setIsBatchMigrating(true);
+    setBatchProgress({
+      current: 1,
+      total: 6,
+      currentFile: INITIAL_STEPS[0].title,
+    });
+    setPipelineSteps(
+      INITIAL_STEPS.map((s, idx) =>
+        idx === 0
+          ? {
+              ...s,
+              status: "running" as const,
+              statusText: "Running",
+              exitCodeText: "Running...",
+              duration: "...",
+              totalFiles: pendingPhp.length,
+            }
+          : { ...s }
+      )
+    );
+    // Turn all PHP file dots blue in the left sidebar while whole-project pipeline runs
+    updateAllPhpFileStatuses("analyzing");
     addCompilerLog("info", `Starting 3-stage / 6-step whole-project migration for ${pendingPhp.length} PHP files...`);
 
     const headers = buildBYOKHeaders(byokConfig);
     const controller = new AbortController();
     batchAbortControllerRef.current = controller;
+
+    let streamErrored = false;
 
     try {
       const response = await fetch(`/api/workspace/${workspaceId}/migrate/project`, {
@@ -1017,6 +1103,7 @@ export default function WorkbenchPage() {
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
+      let currentEvent = "";
 
       while (true) {
         const { done, value } = await reader.read();
@@ -1026,10 +1113,11 @@ export default function WorkbenchPage() {
         const lines = buffer.split("\n");
         buffer = lines.pop() || "";
 
-        let currentEvent = "";
         for (const line of lines) {
           const trimmed = line.trim();
-          if (trimmed.startsWith("event:")) {
+          if (trimmed === "") {
+            currentEvent = "";
+          } else if (trimmed.startsWith("event:")) {
             currentEvent = trimmed.replace("event:", "").trim();
           } else if (trimmed.startsWith("data:")) {
             const jsonStr = trimmed.replace("data:", "").trim();
@@ -1043,23 +1131,7 @@ export default function WorkbenchPage() {
                   const base: StepInfo[] =
                     prev && prev.length === 6
                       ? [...prev]
-                      : [1, 2, 3, 4, 5, 6].map((n) => ({
-                          stepNumber: n,
-                          stageLabel: `STAGE ${Math.ceil(n / 2)}`,
-                          title: `Step ${n}`,
-                          subtitle: "",
-                          isAi: n % 2 === 0,
-                          status: "queued" as const,
-                          statusText: "Queued",
-                          command: "",
-                          exitCodeText: "Pending",
-                          exitCodeOk: true,
-                          duration: "Pending",
-                          description: "",
-                          totalFiles: 0,
-                          flaggedFilesCount: 0,
-                          files: [],
-                        }));
+                      : INITIAL_STEPS.map((s) => ({ ...s }));
                   const idx = updatedStep.stepNumber - 1;
                   if (idx >= 0 && idx < 6) {
                     base[idx] = updatedStep;
@@ -1072,19 +1144,44 @@ export default function WorkbenchPage() {
                     total: 6,
                     currentFile: updatedStep.title,
                   });
+                } else if (updatedStep.stepNumber === 1) {
+                  fetchWorkspaceTree();
                 }
               } else if (currentEvent === "pipeline_metrics") {
                 setPipelineMetrics(payload as PipelineMetrics);
               } else if (currentEvent === "migration_event") {
                 const phase = payload.phase;
                 const evType = payload.event;
-                if (phase === "file_verify" && evType === "file_complete") {
+                if ((phase === "file_verify" || phase === "step1_migrate") && evType === "file_complete") {
                   const newStatus: FileStatus = payload.status === "migrated" ? "migrated" : "warning";
                   updateFileStatus(payload.file, newStatus);
+                  if (payload.original_file) {
+                    updateFileStatus(payload.original_file, newStatus);
+                  }
                 } else if (phase === "all_done") {
                   const summary = payload.summary || {};
                   addCompilerLog("success", `✔ Pipeline completed! Migrated: ${summary.migrated || 0}, Needs Review: ${summary.warnings || 0}`);
                 }
+              } else if (currentEvent === "error") {
+                streamErrored = true;
+                const errMsg = payload.message || "Pipeline execution failed.";
+                addCompilerLog("error", `Pipeline error: ${errMsg}`);
+                setPipelineSteps((prev) =>
+                  prev
+                    ? prev.map((s) =>
+                        s.status === "running"
+                          ? {
+                              ...s,
+                              status: "issues" as const,
+                              statusText: "Failed",
+                              exitCodeText: "1 (Error)",
+                              exitCodeOk: false,
+                              logs: [...(s.logs || []), `Error: ${errMsg}`],
+                            }
+                          : s
+                      )
+                    : prev
+                );
               } else if (currentEvent === "done") {
                 addCompilerLog("success", "✔ All project files verified & persistent state saved.");
               }
@@ -1095,19 +1192,41 @@ export default function WorkbenchPage() {
         }
       }
 
-      await fetchWorkspaceTree();
+      if (!streamErrored && !isBatchCancelledRef.current) {
+        await fetchWorkspaceTree();
+      } else {
+        updateAllPhpFileStatuses("pending", ["analyzing"]);
+      }
     } catch (err: any) {
+      streamErrored = true;
+      updateAllPhpFileStatuses("pending", ["analyzing"]);
       if (err.name === "AbortError" || isBatchCancelledRef.current) {
         addCompilerLog("warn", "Batch migration stopped by user.");
       } else {
         addCompilerLog("error", `Streaming migration error: ${err.message}.`);
+        setPipelineSteps((prev) =>
+          prev
+            ? prev.map((s) =>
+                s.status === "running"
+                  ? {
+                      ...s,
+                      status: "issues" as const,
+                      statusText: "Error",
+                      exitCodeText: "1 (Error)",
+                      exitCodeOk: false,
+                      logs: [...(s.logs || []), `Error: ${err.message}`],
+                    }
+                  : s
+              )
+            : prev
+        );
       }
     } finally {
       batchAbortControllerRef.current = null;
+      setIsBatchMigrating(false);
     }
 
-    setIsBatchMigrating(false);
-    if (!isBatchCancelledRef.current) {
+    if (!isBatchCancelledRef.current && !streamErrored) {
       addCompilerLog("success", "Batch migration completed! All workspace files processed.");
     }
   };
@@ -1314,6 +1433,8 @@ export default function WorkbenchPage() {
               diagnostics={diagnostics}
               isVerified={isVerified}
               hasNextFile={hasNextFile}
+              isBatchMigrating={isBatchMigrating}
+              batchProgress={batchProgress}
             />
           )}
         </div>
@@ -1329,6 +1450,7 @@ export default function WorkbenchPage() {
               activeCode={modifiedCode || originalCode}
               workspaceId={workspaceId}
               isStreaming={isStreaming}
+              isBatchMigrating={isBatchMigrating}
               byokConfig={byokConfig}
               onOpenSettings={() => setIsSettingsOpen(true)}
               onSendMessage={handleSendMessage}

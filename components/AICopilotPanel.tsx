@@ -59,6 +59,7 @@ interface AICopilotPanelProps {
   onRepromptCritic?: () => void;
   diagnosticsCount?: number;
   migrationStep?: string;
+  isBatchMigrating?: boolean;
 }
 
 const QUICK_PROMPTS = [
@@ -164,6 +165,7 @@ export function AICopilotPanel({
   migrationStep = "idle",
   byokConfig,
   onOpenSettings,
+  isBatchMigrating = false,
 }: AICopilotPanelProps) {
   // Navigation tabs: Copilot & Loop vs Learned Rules
   const [activeTab, setActiveTab] = useState<"copilot" | "rules">("copilot");
@@ -655,17 +657,24 @@ export function AICopilotPanel({
           {/* Action Buttons: Pre-Migration vs Post-Migration */}
           {activeFile && !Boolean(hasMigrated || activeFile.status === "migrated" || activeFile.status === "warning" || migrationStep === "done") && !isStreaming ? (
             <div className="px-3 pt-2 pb-1 border-t border-neutral-800 bg-neutral-950">
-              <button
-                type="button"
-                onClick={() =>
-                  onStartMigration ? onStartMigration() : onSendMessage("Migrate this file to strict RHP")
-                }
-                disabled={isStreaming}
-                className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-lg bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-medium text-xs shadow-md shadow-emerald-950/40 transition-all disabled:opacity-50"
-              >
-                <Sparkles className="h-3.5 w-3.5 text-emerald-200" />
-                <span>Start Migration with AI</span>
-              </button>
+              {isBatchMigrating ? (
+                <div className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-lg bg-emerald-950/60 border border-emerald-500/30 text-emerald-300 font-medium text-xs">
+                  <Sparkles className="h-3.5 w-3.5 text-emerald-400 animate-pulse" />
+                  <span>Project Migration Running...</span>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onStartMigration ? onStartMigration() : onSendMessage("Migrate this file to strict RHP")
+                  }
+                  disabled={isStreaming}
+                  className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-lg bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-medium text-xs shadow-md shadow-emerald-950/40 transition-all disabled:opacity-50"
+                >
+                  <Sparkles className="h-3.5 w-3.5 text-emerald-200" />
+                  <span>Start Migration with AI</span>
+                </button>
+              )}
             </div>
           ) : (Boolean(hasMigrated || activeFile?.status === "migrated" || activeFile?.status === "warning" || migrationStep === "done") && (onRepromptCritic || onAcceptAndNext)) ? (
             <div className="px-3 pt-2 pb-1 border-t border-neutral-800 bg-neutral-950 flex items-center gap-2">

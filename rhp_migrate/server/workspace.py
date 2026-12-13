@@ -61,7 +61,7 @@ DEFAULT_WORKSPACES_ROOT = None
 WORKSPACE_TTL_SECONDS = 7200
 
 # Directories and files to exclude from tree navigation
-IGNORED_DIRS = {"vendor", "node_modules", ".git"}
+IGNORED_DIRS = {"vendor", "node_modules", ".git", ".originals", ".rhp"}
 IGNORED_FILES = {".env", ".workspace_meta.json", ".migration_state.json", "migration_status.csv"}
 
 
@@ -1128,13 +1128,29 @@ class WorkspaceManager:
             )
 
         classification = classify_php_file(target, content=content)
+        rel_str = str(target.relative_to(ws_dir)).replace("\\", "/")
+
+        original_content: Optional[str] = None
+        orig_candidates = [ws_dir / ".originals" / rel_str]
+        if rel_str.endswith(".blade.rhp"):
+            orig_candidates.append(ws_dir / ".originals" / (rel_str[:-len(".blade.rhp")] + ".blade.php"))
+        elif rel_str.endswith(".rhp"):
+            orig_candidates.append(ws_dir / ".originals" / (rel_str[:-4] + ".php"))
+        for orig_cand in orig_candidates:
+            if orig_cand.is_file():
+                try:
+                    original_content = orig_cand.read_text(encoding="utf-8", errors="replace")
+                    break
+                except Exception:
+                    pass
 
         return WorkspaceFileContentResponse(
             workspace_id=workspace_id,
-            path=str(target.relative_to(ws_dir)).replace("\\", "/"),
+            path=rel_str,
             content=content,
             size=len(content.encode("utf-8")),
             classification=classification,
+            original_content=original_content,
         )
 
     def save_file(

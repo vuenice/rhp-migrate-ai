@@ -20,6 +20,7 @@ from rhp_migrate.analyzer.readiness import ReadinessAnalyzer
 from rhp_migrate.engine.fallback_rules import apply_fallback_rules
 from rhp_migrate.rules.selector import RuleSelector
 from rhp_migrate.engine.rhp_cli import (
+    RhpExecutionError,
     RhpNotFoundError,
     find_rhp_binary,
     run_build,
@@ -638,6 +639,20 @@ def _discover_php_files(ws_dir: Path) -> list[Path]:
     return results
 
 
+def _resolve_migrated_path(orig_path: Path) -> Path:
+    """Resolve the current on-disk path if `rhp migrate` renamed .php to .rhp."""
+    if orig_path.is_file():
+        return orig_path
+    if orig_path.name.endswith(".blade.php"):
+        blade_rhp = Path(str(orig_path)[: -len(".blade.php")] + ".blade.rhp")
+        if blade_rhp.is_file():
+            return blade_rhp
+    rhp_path = orig_path.with_suffix(".rhp")
+    if rhp_path.is_file():
+        return rhp_path
+    return orig_path
+
+
 @router.post("/workspace/{workspace_id}/migrate/project")
 async def migrate_workspace_project_stream(
     workspace_id: str,
@@ -862,7 +877,7 @@ async def migrate_workspace_project_stream(
             # STEP 1: `rhp migrate .` (Whole Project)
             yield _emit_step({
                 "stepNumber": 1,
-                "stageLabel": "STAGE 1",
+                "stageLabel": "STAGE 1 · MIGRATE",
                 "title": "1. rhp migrate",
                 "subtitle": "Whole Project",
                 "isAi": False,
@@ -876,23 +891,47 @@ async def migrate_workspace_project_stream(
                 "totalFiles": total_files,
                 "flaggedFilesCount": 0,
                 "files": [],
+                "logs": [f"Running rhp migrate . --format=json across {total_files} PHP file(s)..."],
             })
 
             t1 = time.perf_counter()
             migrate_rep = None
+            step1_logs: list[str] = []
+            step1_exec_err: Optional[str] = None
             if rhp_bin:
-                migrate_rep = await asyncio.to_thread(
-                    run_migrate,
-                    ws_dir,
-                    dry_run=dry_run,
-                    bin_path=rhp_bin,
-                )
+                try:
+                    migrate_rep = await asyncio.to_thread(
+                        run_migrate,
+                        ws_dir,
+                        dry_run=dry_run,
+                        bin_path=rhp_bin,
+                    )
+                except RhpExecutionError as exc:
+                    step1_exec_err = str(exc)
+                    step1_logs.append(f"[ERROR] {exc}")
+                    if exc.stderr:
+                        step1_logs.extend(exc.stderr.strip().splitlines())
+                    if exc.stdout:
+                        step1_logs.extend(exc.stdout.strip().splitlines())
+                except Exception as exc:
+                    step1_exec_err = str(exc)
+                    step1_logs.append(f"[ERROR] rhp migrate failed: {exc}")
+            else:
+                step1_logs.append("[WARN] Native rhp binary not found; skipped rhp migrate.")
             d1 = f"{time.perf_counter() - t1:.2f}s"
 
             step1_files: list[dict[str, Any]] = []
             if migrate_rep:
+                step1_logs.append(
+                    f"Scanned {migrate_rep.files_scanned} file(s), modified {migrate_rep.files_modified} file(s)."
+                )
+                for msg in migrate_rep.errors:
+                    step1_logs.append(f"[ERROR] {msg}")
+                for msg in migrate_rep.warnings:
+                    step1_logs.append(f"[WARN] {msg}")
+
                 for res in migrate_rep.results:
-                    ast_edits_total += (
+                    file_edits = (
                         res.cookie_set_count + res.global_replace_count + res.dot_concat_count
                         + res.curl_migrated_count + res.heredoc_count + res.declare_count
                         + res.error_reporting_count + res.ini_set_count + res.cast_count
@@ -903,15 +942,20 @@ async def migrate_workspace_project_stream(
                         + res.ob_rewritten_count + res.echo_response_count + res.rade_directive_count
                         + (1 if res.php_tag_removed else 0)
                     )
+                    ast_edits_total += file_edits
+                    rel_p = _rel_workspace_path(ws_dir, res.file_path)
+                    if res.modified or file_edits > 0:
+                        step1_logs.append(f"  [MODIFIED] {rel_p} ({file_edits} AST edit(s))")
                     diags: list[dict[str, Any]] = []
                     for msg in res.errors:
                         ln, col = _parse_line_col(msg)
                         diags.append({"code": "RHP-MIG-ERR", "line": ln, "column": col, "severity": "error", "message": msg})
+                        step1_logs.append(f"  [ERROR] {rel_p}:{ln}:{col} {msg}")
                     for msg in res.warnings:
                         ln, col = _parse_line_col(msg)
                         diags.append({"code": "RHP-MIG-WARN", "line": ln, "column": col, "severity": "warning", "message": msg})
+                        step1_logs.append(f"  [WARN] {rel_p}:{ln}:{col} {msg}")
                     if diags:
-                        rel_p = _rel_workspace_path(ws_dir, res.file_path)
                         flagged_file_paths.add(rel_p)
                         step1_files.append({
                             "filePath": rel_p,
@@ -920,23 +964,58 @@ async def migrate_workspace_project_stream(
                             "diagnostics": diags,
                         })
 
+            step1_has_issues = bool(step1_files) or bool(step1_exec_err)
             yield _emit_step({
                 "stepNumber": 1,
-                "stageLabel": "STAGE 1",
+                "stageLabel": "STAGE 1 · MIGRATE",
                 "title": "1. rhp migrate",
                 "subtitle": "Whole Project",
                 "isAi": False,
-                "status": "issues" if step1_files else "done",
-                "statusText": f"{len(step1_files)} flagged" if step1_files else "Clean",
+                "status": "issues" if step1_has_issues else "done",
+                "statusText": "Error" if step1_exec_err and not step1_files else (f"{len(step1_files)} flagged" if step1_files else "Clean"),
                 "command": "rhp migrate . --format=json",
-                "exitCodeText": f"1 ({len(step1_files)} files)" if step1_files else "0 (Clean)",
-                "exitCodeOk": len(step1_files) == 0,
+                "exitCodeText": f"1 ({len(step1_files)} files)" if step1_files else ("1 (Error)" if step1_exec_err else "0 (Clean)"),
+                "exitCodeOk": not step1_has_issues,
                 "duration": d1,
                 "description": "Deterministic AST and regex transformations executed across all project files simultaneously.",
                 "totalFiles": total_files,
                 "flaggedFilesCount": len(step1_files),
                 "files": step1_files,
+                "logs": step1_logs,
             })
+
+            # Immediately persist and emit Step 1 file results so the UI shows diffs right away
+            if migrate_rep is not None:
+                step1_flagged_set = {item["filePath"] for item in step1_files}
+                for idx_f, f in enumerate(php_files, 1):
+                    orig_rel = f.relative_to(ws_dir).as_posix()
+                    current_f = _resolve_migrated_path(f)
+                    rel = current_f.relative_to(ws_dir).as_posix()
+                    converted_to_rhp = current_f != f and current_f.suffix == ".rhp"
+                    has_step1_diag = rel in step1_flagged_set or orig_rel in step1_flagged_set
+                    f_status = "warning" if has_step1_diag else "migrated"
+
+                    if converted_to_rhp:
+                        current_state["file_statuses"].pop(orig_rel, None)
+                    current_state["file_statuses"][rel] = f_status
+                    if current_f.is_file():
+                        current_state["migrated_files"][rel] = current_f.read_text(encoding="utf-8", errors="replace")
+
+                    yield format_sse("migration_event", {
+                        "phase": "step1_migrate",
+                        "event": "file_complete",
+                        "file": rel,
+                        "original_file": orig_rel if converted_to_rhp else None,
+                        "status": f_status,
+                        "current": idx_f,
+                        "total": total_files,
+                    })
+
+                current_state["pipeline_steps"] = [step_snapshots[i] for i in sorted(step_snapshots.keys())]
+                try:
+                    state_file.write_text(json.dumps(current_state, indent=2), encoding="utf-8")
+                except Exception:
+                    pass
 
             yield format_sse("pipeline_metrics", {
                 "totalScanned": total_files,
@@ -947,14 +1026,14 @@ async def migrate_workspace_project_stream(
 
             # STEP 2: AI Migrate Healer
             async for frame in _run_ai_healer(
-                2, "STAGE 1 · AI", "2. AI Migrate Healer", "Root-Cause Analysis", "migrate", step1_files
+                2, "STAGE 1 · AI HEAL", "2. AI Migrate Healer", "Root-Cause Analysis", "migrate", step1_files
             ):
                 yield frame
 
             # STEP 3: `rhp lint .` (Whole Project)
             yield _emit_step({
                 "stepNumber": 3,
-                "stageLabel": "STAGE 2",
+                "stageLabel": "STAGE 2 · LINT",
                 "title": "3. rhp lint",
                 "subtitle": "Whole Project (--fix)",
                 "isAi": False,
@@ -968,16 +1047,31 @@ async def migrate_workspace_project_stream(
                 "totalFiles": total_files,
                 "flaggedFilesCount": 0,
                 "files": [],
+                "logs": [f"Running rhp lint . --format=json --fix across {total_files} PHP file(s)..."],
             })
 
             t3 = time.perf_counter()
             lint_rep = None
+            step3_logs: list[str] = []
+            step3_exec_err: Optional[str] = None
             if rhp_bin:
-                lint_rep = await asyncio.to_thread(run_lint, ws_dir, fix=True, bin_path=rhp_bin)
+                try:
+                    lint_rep = await asyncio.to_thread(run_lint, ws_dir, fix=True, bin_path=rhp_bin)
+                except RhpExecutionError as exc:
+                    step3_exec_err = str(exc)
+                    step3_logs.append(f"[ERROR] {exc}")
+                    if exc.stderr:
+                        step3_logs.extend(exc.stderr.strip().splitlines())
+                except Exception as exc:
+                    step3_exec_err = str(exc)
+                    step3_logs.append(f"[ERROR] rhp lint failed: {exc}")
+            else:
+                step3_logs.append("[WARN] Native rhp binary not found; skipped rhp lint.")
             d3 = f"{time.perf_counter() - t3:.2f}s"
 
             lint_grouped: dict[str, dict[str, Any]] = {}
             if lint_rep:
+                step3_logs.append(f"Linted project: {len(lint_rep.diagnostics)} diagnostic(s) reported.")
                 for ld in lint_rep.diagnostics:
                     rel_p = _rel_workspace_path(ws_dir, ld.file)
                     flagged_file_paths.add(rel_p)
@@ -999,36 +1093,39 @@ async def migrate_workspace_project_stream(
                         "severity": sev,
                         "message": ld.message,
                     })
+                    step3_logs.append(f"  [{sev.upper()}] {rel_p}:{ld.line}:{ld.column} ({ld.rule_id or 'RHP-LINT'}) {ld.message}")
             step3_files = list(lint_grouped.values())
+            step3_has_issues = bool(step3_files) or bool(step3_exec_err)
 
             yield _emit_step({
                 "stepNumber": 3,
-                "stageLabel": "STAGE 2",
+                "stageLabel": "STAGE 2 · LINT",
                 "title": "3. rhp lint",
                 "subtitle": "Whole Project (--fix)",
                 "isAi": False,
-                "status": "issues" if step3_files else "done",
-                "statusText": f"{len(step3_files)} flagged" if step3_files else "Clean",
+                "status": "issues" if step3_has_issues else "done",
+                "statusText": "Error" if step3_exec_err and not step3_files else (f"{len(step3_files)} flagged" if step3_files else "Clean"),
                 "command": "rhp lint . --format=json --fix",
-                "exitCodeText": f"1 ({len(step3_files)} files)" if step3_files else "0 (Clean)",
-                "exitCodeOk": len(step3_files) == 0,
+                "exitCodeText": f"1 ({len(step3_files)} files)" if step3_files else ("1 (Error)" if step3_exec_err else "0 (Clean)"),
+                "exitCodeOk": not step3_has_issues,
                 "duration": d3,
                 "description": "Executes native linter across all project files to enforce casing, strict types, and RHP code style.",
                 "totalFiles": total_files,
                 "flaggedFilesCount": len(step3_files),
                 "files": step3_files,
+                "logs": step3_logs,
             })
 
             # STEP 4: AI Lint Healer
             async for frame in _run_ai_healer(
-                4, "STAGE 2 · AI", "4. AI Lint Healer", "Strict Types & Casing", "lint", step3_files
+                4, "STAGE 2 · AI HEAL", "4. AI Lint Healer", "Strict Types & Casing", "lint", step3_files
             ):
                 yield frame
 
             # STEP 5: `rhp build .` (Whole Project)
             yield _emit_step({
                 "stepNumber": 5,
-                "stageLabel": "STAGE 3",
+                "stageLabel": "STAGE 3 · BUILD",
                 "title": "5. rhp build",
                 "subtitle": "AOT Compiler Check",
                 "isAi": False,
@@ -1042,16 +1139,31 @@ async def migrate_workspace_project_stream(
                 "totalFiles": total_files,
                 "flaggedFilesCount": 0,
                 "files": [],
+                "logs": [f"Running rhp build . --format=json across {total_files} PHP file(s)..."],
             })
 
             t5 = time.perf_counter()
             build_rep = None
+            step5_logs: list[str] = []
+            step5_exec_err: Optional[str] = None
             if rhp_bin:
-                build_rep = await asyncio.to_thread(run_build, ws_dir, bin_path=rhp_bin)
+                try:
+                    build_rep = await asyncio.to_thread(run_build, ws_dir, bin_path=rhp_bin)
+                except RhpExecutionError as exc:
+                    step5_exec_err = str(exc)
+                    step5_logs.append(f"[ERROR] {exc}")
+                    if exc.stderr:
+                        step5_logs.extend(exc.stderr.strip().splitlines())
+                except Exception as exc:
+                    step5_exec_err = str(exc)
+                    step5_logs.append(f"[ERROR] rhp build failed: {exc}")
+            else:
+                step5_logs.append("[WARN] Native rhp binary not found; skipped rhp build.")
             d5 = f"{time.perf_counter() - t5:.2f}s"
 
             build_grouped: dict[str, dict[str, Any]] = {}
             if build_rep:
+                step5_logs.append(f"Build check finished: {len(build_rep.diagnostics)} diagnostic(s) reported.")
                 for bd in build_rep.diagnostics:
                     rel_p = _rel_workspace_path(ws_dir, bd.file)
                     flagged_file_paths.add(rel_p)
@@ -1073,29 +1185,32 @@ async def migrate_workspace_project_stream(
                         "severity": sev,
                         "message": bd.message,
                     })
+                    step5_logs.append(f"  [{sev.upper()}] {rel_p}:{bd.line}:{bd.column} ({bd.code or 'RHP-BUILD'}) {bd.message}")
             step5_files = list(build_grouped.values())
+            step5_has_issues = bool(step5_files) or bool(step5_exec_err)
 
             yield _emit_step({
                 "stepNumber": 5,
-                "stageLabel": "STAGE 3",
+                "stageLabel": "STAGE 3 · BUILD",
                 "title": "5. rhp build",
                 "subtitle": "AOT Compiler Check",
                 "isAi": False,
-                "status": "issues" if step5_files else "done",
-                "statusText": f"{len(step5_files)} flagged" if step5_files else "Clean",
+                "status": "issues" if step5_has_issues else "done",
+                "statusText": "Error" if step5_exec_err and not step5_files else (f"{len(step5_files)} flagged" if step5_files else "Clean"),
                 "command": "rhp build . --format=json",
-                "exitCodeText": f"1 ({len(step5_files)} files)" if step5_files else "0 (Clean)",
-                "exitCodeOk": len(step5_files) == 0,
+                "exitCodeText": f"1 ({len(step5_files)} files)" if step5_files else ("1 (Error)" if step5_exec_err else "0 (Clean)"),
+                "exitCodeOk": not step5_has_issues,
                 "duration": d5,
                 "description": "Runs ahead-of-time (AOT) type checking and compilation across all modules.",
                 "totalFiles": total_files,
                 "flaggedFilesCount": len(step5_files),
                 "files": step5_files,
+                "logs": step5_logs,
             })
 
             # STEP 6: AI Compiler Healer
             async for frame in _run_ai_healer(
-                6, "STAGE 3 · AI", "6. AI Compiler Healer", "AOT Type Contracts", "build", step5_files
+                6, "STAGE 3 · AI HEAL", "6. AI Compiler Healer", "AOT Type Contracts", "build", step5_files
             ):
                 yield frame
 
@@ -1103,21 +1218,34 @@ async def migrate_workspace_project_stream(
             migrated_count = 0
             warning_count = 0
             for idx_f, f in enumerate(php_files, 1):
-                rel = f.relative_to(ws_dir).as_posix()
-                has_err = rel in build_grouped or rel in lint_grouped
+                orig_rel = f.relative_to(ws_dir).as_posix()
+                current_f = _resolve_migrated_path(f)
+                rel = current_f.relative_to(ws_dir).as_posix()
+                converted_to_rhp = current_f != f and current_f.suffix == ".rhp"
+
+                has_err = (
+                    rel in build_grouped
+                    or rel in lint_grouped
+                    or orig_rel in build_grouped
+                    or orig_rel in lint_grouped
+                )
                 f_status = "warning" if (has_err and llm_runner is None) else "migrated"
                 if f_status == "migrated":
                     migrated_count += 1
                 else:
                     warning_count += 1
+
+                if converted_to_rhp:
+                    current_state["file_statuses"].pop(orig_rel, None)
                 current_state["file_statuses"][rel] = f_status
-                if f.is_file():
-                    current_state["migrated_files"][rel] = f.read_text(encoding="utf-8", errors="replace")
+                if current_f.is_file():
+                    current_state["migrated_files"][rel] = current_f.read_text(encoding="utf-8", errors="replace")
 
                 yield format_sse("migration_event", {
                     "phase": "file_verify",
                     "event": "file_complete",
                     "file": rel,
+                    "original_file": orig_rel if converted_to_rhp else None,
                     "status": f_status,
                     "current": idx_f,
                     "total": total_files,
@@ -1145,6 +1273,19 @@ async def migrate_workspace_project_stream(
             yield format_sse("done", {"summary": summary})
 
         except Exception as exc:
+            # Persist statuses for any files already converted to .rhp on disk
+            try:
+                for f in php_files:
+                    orig_rel = f.relative_to(ws_dir).as_posix()
+                    current_f = _resolve_migrated_path(f)
+                    if current_f != f and current_f.suffix == ".rhp" and current_f.is_file():
+                        rel = current_f.relative_to(ws_dir).as_posix()
+                        current_state["file_statuses"].pop(orig_rel, None)
+                        current_state["file_statuses"][rel] = "migrated"
+                        current_state["migrated_files"][rel] = current_f.read_text(encoding="utf-8", errors="replace")
+                state_file.write_text(json.dumps(current_state, indent=2), encoding="utf-8")
+            except Exception:
+                pass
             yield format_sse(
                 "error",
                 {

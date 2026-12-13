@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useRef, useEffect } from "react";
+import React, { useState, useRef, useEffect, useMemo } from "react";
 import { Editor, DiffEditor } from "@monaco-editor/react";
 import {
   FileCode2,
@@ -44,6 +44,8 @@ interface MonacoDiffViewerProps {
   diagnostics?: DiagnosticError[];
   isVerified?: boolean | null;
   hasNextFile?: boolean;
+  isBatchMigrating?: boolean;
+  batchProgress?: { current: number; total: number; currentFile: string } | null;
 }
 
 export function MonacoDiffViewer({
@@ -65,6 +67,8 @@ export function MonacoDiffViewer({
   diagnostics = [],
   isVerified = null,
   hasNextFile = false,
+  isBatchMigrating = false,
+  batchProgress = null,
 }: MonacoDiffViewerProps) {
   const [copied, setCopied] = useState(false);
   const [renderSideBySide, setRenderSideBySide] = useState(true);
@@ -76,6 +80,58 @@ export function MonacoDiffViewer({
     setIsMounted(true);
   }, []);
 
+  const diffEditorOptions = useMemo(
+    () => ({
+      readOnly: false,
+      originalEditable: false,
+      renderSideBySide,
+      automaticLayout: true,
+      minimap: { enabled: false },
+      scrollBeyondLastLine: false,
+      fontSize: 13,
+      lineHeight: 20,
+      fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+      renderWhitespace: "selection" as const,
+      diffWordWrap: "on" as const,
+      folding: true,
+      wordWrap: "on" as const,
+    }),
+    [renderSideBySide]
+  );
+
+  const syncPaneOptions = (editor: any) => {
+    if (!editor) return;
+    // Keep wordWrap and gutter width identical on both panes so identical lines wrap identically without spurious alignment zones
+    const originalEditor = editor.getOriginalEditor?.();
+    if (originalEditor) {
+      try {
+        originalEditor.updateOptions({
+          wordWrap: "on",
+          glyphMargin: true,
+        });
+      } catch {
+        // ignore
+      }
+    }
+
+    const modifiedEditor = editor.getModifiedEditor?.();
+    if (modifiedEditor) {
+      try {
+        modifiedEditor.updateOptions({
+          wordWrap: "on",
+          glyphMargin: true,
+          lightbulb: { enabled: true },
+        });
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  useEffect(() => {
+    syncPaneOptions(diffEditorRef.current);
+  }, [diffEditorOptions]);
+
   // Handle editor mount with editor & monaco instances
   const handleEditorDidMount = (editor: any, monaco: any) => {
     diffEditorRef.current = editor;
@@ -84,18 +140,10 @@ export function MonacoDiffViewer({
       onMount(editor, monaco);
     }
 
-    // Get modified editor instance to configure gutter margin & listen for typing
-    const modifiedEditor = editor.getModifiedEditor();
-    if (modifiedEditor) {
-      try {
-        modifiedEditor.updateOptions({
-          glyphMargin: true,
-          lightbulb: { enabled: true },
-        });
-      } catch {
-        // ignore
-      }
+    syncPaneOptions(editor);
 
+    const modifiedEditor = editor.getModifiedEditor?.();
+    if (modifiedEditor) {
       modifiedEditor.onDidChangeModelContent(() => {
         const val = modifiedEditor.getValue();
         if (onChangeModified) {
@@ -331,39 +379,34 @@ export function MonacoDiffViewer({
             </>
           )}
 
-          {/* PRE-MIGRATION PRIMARY CTA */}
-          {!isFileMigrated && onMigrateClick && (
+          {/* PRE-MIGRATION TOP BAR INDICATOR (hide duplicate Start Migration CTA; show active progress only) */}
+          {!isFileMigrated && (isStreaming || isBatchMigrating) && (
             <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={onMigrateClick}
-                disabled={isStreaming}
-                className="flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-medium shadow-[0_0_16px_rgba(16,185,129,0.3)] hover:shadow-[0_0_24px_rgba(16,185,129,0.5)] disabled:opacity-50 transition-all text-xs"
-              >
-                {isStreaming ? (
-                  <>
+              {isStreaming ? (
+                <>
+                  <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-950/60 border border-sky-500/40 text-sky-300 font-medium text-xs">
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
                     <span>Streaming RHP...</span>
-                  </>
-                ) : (
-                  <>
-                    <Zap className="h-3.5 w-3.5 text-emerald-200" />
-                    <span>Start Migration with AI</span>
-                  </>
-                )}
-              </button>
-
-              {/* Stop button while streaming in pre-migration state */}
-              {isStreaming && onStopStreaming && (
-                <button
-                  type="button"
-                  onClick={onStopStreaming}
-                  className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-300 hover:text-rose-100 font-medium text-xs transition-colors cursor-pointer"
-                  title="Stop streaming migration"
-                >
-                  <Square className="h-3 w-3 fill-rose-400 text-rose-400" />
-                  <span>Stop</span>
-                </button>
+                  </div>
+                  {onStopStreaming && (
+                    <button
+                      type="button"
+                      onClick={onStopStreaming}
+                      className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-300 hover:text-rose-100 font-medium text-xs transition-colors cursor-pointer"
+                      title="Stop streaming migration"
+                    >
+                      <Square className="h-3 w-3 fill-rose-400 text-rose-400" />
+                      <span>Stop</span>
+                    </button>
+                  )}
+                </>
+              ) : (
+                <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-950/60 border border-emerald-500/30 text-emerald-300 font-medium text-xs">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <span>
+                    Migrating Project ({batchProgress?.current || 1}/{batchProgress?.total || 6})...
+                  </span>
+                </div>
               )}
             </div>
           )}
@@ -570,16 +613,25 @@ export function MonacoDiffViewer({
 
               {/* Action Buttons */}
               <div className="flex flex-col items-center gap-2.5 pt-2">
-                {onMigrateClick && (
-                  <button
-                    type="button"
-                    onClick={onMigrateClick}
-                    className="flex items-center gap-2 px-6 py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-medium text-xs shadow-[0_0_20px_rgba(16,185,129,0.3)] hover:shadow-[0_0_28px_rgba(16,185,129,0.5)] transition-all transform hover:-translate-y-0.5 active:translate-y-0"
-                  >
-                    <Zap className="h-4 w-4 text-emerald-200" />
-                    <span>Start Migration with AI</span>
-                    <ArrowRight className="h-3.5 w-3.5 text-emerald-200" />
-                  </button>
+                {isBatchMigrating ? (
+                  <div className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-950/70 border border-emerald-500/30 text-emerald-300 font-medium text-xs">
+                    <Loader2 className="h-4 w-4 animate-spin text-emerald-400" />
+                    <span>
+                      Project Migration Running (Step {batchProgress?.current || 1}/{batchProgress?.total || 6})...
+                    </span>
+                  </div>
+                ) : (
+                  onMigrateClick && (
+                    <button
+                      type="button"
+                      onClick={onMigrateClick}
+                      className="flex items-center gap-2 px-6 py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-medium text-xs shadow-[0_0_20px_rgba(16,185,129,0.3)] hover:shadow-[0_0_28px_rgba(16,185,129,0.5)] transition-all transform hover:-translate-y-0.5 active:translate-y-0"
+                    >
+                      <Zap className="h-4 w-4 text-emerald-200" />
+                      <span>Start Migration with AI</span>
+                      <ArrowRight className="h-3.5 w-3.5 text-emerald-200" />
+                    </button>
+                  )
                 )}
 
                 <button
@@ -613,21 +665,7 @@ export function MonacoDiffViewer({
               language="php"
               theme="vs-dark"
               onMount={handleEditorDidMount}
-              options={{
-                readOnly: false,
-                originalEditable: false,
-                renderSideBySide: renderSideBySide,
-                automaticLayout: true,
-                minimap: { enabled: false },
-                scrollBeyondLastLine: false,
-                fontSize: 13,
-                lineHeight: 20,
-                fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
-                renderWhitespace: "selection",
-                diffWordWrap: "on",
-                folding: true,
-                wordWrap: "on",
-              }}
+              options={diffEditorOptions}
             />
           </div>
         )}

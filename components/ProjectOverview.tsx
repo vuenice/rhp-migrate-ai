@@ -4,7 +4,6 @@ import React, { useMemo, useState, useEffect } from "react";
 import {
   FolderGit2,
   Sparkles,
-  Play,
   Layers,
   CheckCircle2,
   AlertTriangle,
@@ -68,6 +67,7 @@ export interface StepInfo {
   totalFiles: number;
   flaggedFilesCount: number;
   files: FileReport[];
+  logs?: string[];
   aiLogs?: Array<{
     id: string;
     unitName: string;
@@ -94,10 +94,10 @@ export interface PipelineMetrics {
 // Initial Step Data
 // ---------------------------------------------------------------------------
 
-const INITIAL_STEPS: StepInfo[] = [
+export const INITIAL_STEPS: StepInfo[] = [
   {
     stepNumber: 1,
-    stageLabel: "STAGE 1",
+    stageLabel: "STAGE 1 · MIGRATE",
     title: "1. rhp migrate",
     subtitle: "Whole Project",
     isAi: false,
@@ -115,7 +115,7 @@ const INITIAL_STEPS: StepInfo[] = [
   },
   {
     stepNumber: 2,
-    stageLabel: "STAGE 1 · AI",
+    stageLabel: "STAGE 1 · AI HEAL",
     title: "2. AI Migrate Healer",
     subtitle: "Root-Cause Analysis",
     isAi: true,
@@ -133,7 +133,7 @@ const INITIAL_STEPS: StepInfo[] = [
   },
   {
     stepNumber: 3,
-    stageLabel: "STAGE 2",
+    stageLabel: "STAGE 2 · LINT",
     title: "3. rhp lint",
     subtitle: "Whole Project (--fix)",
     isAi: false,
@@ -151,7 +151,7 @@ const INITIAL_STEPS: StepInfo[] = [
   },
   {
     stepNumber: 4,
-    stageLabel: "STAGE 2 · AI",
+    stageLabel: "STAGE 2 · AI HEAL",
     title: "4. AI Lint Healer",
     subtitle: "Strict Types & Casing",
     isAi: true,
@@ -169,7 +169,7 @@ const INITIAL_STEPS: StepInfo[] = [
   },
   {
     stepNumber: 5,
-    stageLabel: "STAGE 3",
+    stageLabel: "STAGE 3 · BUILD",
     title: "5. rhp build",
     subtitle: "AOT Compiler Check",
     isAi: false,
@@ -187,7 +187,7 @@ const INITIAL_STEPS: StepInfo[] = [
   },
   {
     stepNumber: 6,
-    stageLabel: "STAGE 3 · AI",
+    stageLabel: "STAGE 3 · AI HEAL",
     title: "6. AI Compiler Healer",
     subtitle: "AOT Type Contracts",
     isAi: true,
@@ -199,179 +199,6 @@ const INITIAL_STEPS: StepInfo[] = [
     duration: "Pending",
     description:
       "Compiler healing loop. If Step 5 builds with 0 errors, AI healing is automatically bypassed with zero token overhead.",
-    totalFiles: 0,
-    flaggedFilesCount: 0,
-    files: [],
-  },
-];
-
-const SIMULATED_STEPS: StepInfo[] = [
-  {
-    ...INITIAL_STEPS[0],
-    status: "issues",
-    statusText: "2 flagged",
-    exitCodeText: "1 (Diagnostics found)",
-    exitCodeOk: false,
-    duration: "1.42s",
-    totalFiles: 28,
-    flaggedFilesCount: 2,
-    files: [
-      {
-        filePath: "app/Services/PaymentService.php",
-        psr4: "App\\Services\\PaymentService",
-        errorCount: 1,
-        warningCount: 1,
-        diagnostics: [
-          {
-            code: "RHP-SYN-001",
-            line: 42,
-            column: 15,
-            severity: "error",
-            message:
-              "Parse error: unexpected token 'eval' — dynamic code evaluation is not supported in AOT compilation.",
-            beforeSnippet:
-              '- public function calculateFee(float $amount) {\n-     return eval("return \\$amount * 0.05;");\n- }',
-            afterSnippet:
-              "+ public function calculateFee(float $amount): float {\n+     return $amount * 0.05;\n+ }",
-          },
-          {
-            code: "RHP-TYP-003",
-            line: 78,
-            column: 9,
-            severity: "warning",
-            message:
-              "Parameter $amount has no type hint. Expected explicit (float|int) in strict RHP mode.",
-          },
-        ],
-      },
-      {
-        filePath: "app/Controllers/OrderController.php",
-        psr4: "App\\Controllers\\OrderController",
-        errorCount: 0,
-        warningCount: 1,
-        diagnostics: [
-          {
-            code: "RHP-TYP-001",
-            line: 15,
-            column: 4,
-            severity: "warning",
-            message:
-              "Untyped array $orderItems detected. Dict specialized structure recommended.",
-          },
-        ],
-      },
-    ],
-  },
-  {
-    ...INITIAL_STEPS[1],
-    status: "healed",
-    statusText: "2 healed",
-    exitCodeText: "0 (Clean)",
-    exitCodeOk: true,
-    duration: "2.10s",
-    totalFiles: 2,
-    flaggedFilesCount: 2,
-    aiLogs: [
-      {
-        id: "turn-1",
-        unitName: "PaymentService::calculateFee",
-        filePath: "app/Services/PaymentService.php",
-        model: "gemini-2.5-pro",
-        latency: "1.4s",
-        tokens: 620,
-        cost: "$0.0035",
-        whyUnsuccessful:
-          "The native deterministic `rhp migrate` tool could not safely rewrite dynamic `eval()` execution without semantic understanding of the mathematical formula. The AI engine diagnosed the eval arithmetic string, extracted static multiplier logic, and injected strict float parameter types.",
-        diffBefore:
-          '- public function calculateFee(float $amount) {\n-     return eval("return \\$amount * 0.05;");\n- }',
-        diffAfter:
-          "+ public function calculateFee(float $amount): float {\n+     return $amount * 0.05;\n+ }",
-        heuristicRule: "RHP-SYN-007 & RHP-UNSUP-001",
-      },
-    ],
-  },
-  {
-    ...INITIAL_STEPS[2],
-    status: "issues",
-    statusText: "2 flagged",
-    exitCodeText: "1 (Diagnostics found)",
-    exitCodeOk: false,
-    duration: "0.85s",
-    totalFiles: 28,
-    flaggedFilesCount: 2,
-    files: [
-      {
-        filePath: "app/Controllers/PostController.php",
-        psr4: "App\\Controllers\\PostController",
-        errorCount: 0,
-        warningCount: 2,
-        diagnostics: [
-          {
-            code: "RHP-LNT-001",
-            line: 24,
-            column: 12,
-            severity: "warning",
-            message: "Missing explicit parameter type hint $request on public method store().",
-            beforeSnippet: "- public function store($request) {",
-            afterSnippet: "+ public function store(Request $request): Response {",
-          },
-          {
-            code: "RHP-LNT-004",
-            line: 42,
-            column: 8,
-            severity: "warning",
-            message: "Non-standard method naming casing find_by_slug should use camelCase findBySlug.",
-          },
-        ],
-      },
-    ],
-  },
-  {
-    ...INITIAL_STEPS[3],
-    status: "healed",
-    statusText: "1 healed",
-    exitCodeText: "0 (Clean)",
-    exitCodeOk: true,
-    duration: "1.20s",
-    totalFiles: 2,
-    flaggedFilesCount: 2,
-    aiLogs: [
-      {
-        id: "turn-2",
-        unitName: "PostController::store",
-        filePath: "app/Controllers/PostController.php",
-        model: "gemini-2.5-pro",
-        latency: "1.2s",
-        tokens: 410,
-        cost: "$0.0022",
-        whyUnsuccessful:
-          "Static AST analysis shows calls to `$request->validated()`, confirming it requires a typed `Request` facade injection and a return type of `Response`.",
-        diffBefore:
-          "- public function store($request) {\n-     $data = $request->all();\n- }",
-        diffAfter:
-          "+ public function store(Request $request): Response {\n+     dict<string, mixed> $data = $request->validated();\n+ }",
-        heuristicRule: "RHP-TYP-003",
-      },
-    ],
-  },
-  {
-    ...INITIAL_STEPS[4],
-    status: "done",
-    statusText: "Clean",
-    exitCodeText: "0 (Clean)",
-    exitCodeOk: true,
-    duration: "2.85s",
-    totalFiles: 28,
-    flaggedFilesCount: 0,
-    files: [],
-  },
-  {
-    ...INITIAL_STEPS[5],
-    status: "done",
-    statusText: "Bypassed (0 errs)",
-    exitCodeText: "0 (Zero-token bypass)",
-    exitCodeOk: true,
-    duration: "0.00s",
     totalFiles: 0,
     flaggedFilesCount: 0,
     files: [],
@@ -455,7 +282,6 @@ export function ProjectOverview({
   const [steps, setSteps] = useState<StepInfo[]>(
     pipelineSteps && pipelineSteps.length > 0 ? pipelineSteps : INITIAL_STEPS
   );
-  const [isSimulating, setIsSimulating] = useState<boolean>(false);
 
   // Sync live pipeline steps from parent SSE stream
   useEffect(() => {
@@ -627,55 +453,6 @@ export function ProjectOverview({
     }
   };
 
-  const simulateRun = () => {
-    if (isSimulating) return;
-    setIsSimulating(true);
-
-    const clone = INITIAL_STEPS.map((s) => ({
-      ...s,
-      status: "queued" as StepState,
-      statusText: "Queued",
-    }));
-    clone[0].status = "running";
-    clone[0].statusText = "Running";
-    setSteps(clone);
-    setSelectedStepIndex(0);
-
-    let curr = 0;
-    const interval = setInterval(() => {
-      curr++;
-      if (curr < 6) {
-        setSteps((prev) => {
-          const next = [...prev];
-          next[curr - 1] = {
-            ...SIMULATED_STEPS[curr - 1],
-          };
-          next[curr] = {
-            ...next[curr],
-            status: "running",
-            statusText: "Running",
-          };
-          return next;
-        });
-        setSelectedStepIndex(curr);
-      } else {
-        setSteps((prev) => {
-          const next = [...prev];
-          next[5] = {
-            ...SIMULATED_STEPS[5],
-          };
-          return next;
-        });
-        setExpandedFiles({
-          "app/Services/PaymentService.php": true,
-          "app/Controllers/PostController.php": true,
-        });
-        setIsSimulating(false);
-        clearInterval(interval);
-      }
-    }, 1200);
-  };
-
   const getStatusDot = (status: StepState) => {
     switch (status) {
       case "running":
@@ -729,42 +506,45 @@ export function ProjectOverview({
                   type="button"
                   onClick={onBatchMigrate}
                   disabled={isBatchMigrating}
-                  className="flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-medium text-xs transition-colors disabled:opacity-50 cursor-pointer"
+                  className="flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-medium text-xs transition-colors disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
                 >
                   {isBatchMigrating ? (
                     <>
                       <RefreshCw className="h-3.5 w-3.5 animate-spin" />
                       <span>
-                        Migrating ({batchProgress?.current || 0}/{batchProgress?.total || 6})...
+                        Migrating ({batchProgress?.current || 1}/{batchProgress?.total || 6})...
                       </span>
                     </>
                   ) : (
                     <>
                       <Zap className="h-3.5 w-3.5" />
-                      <span>Migrate Project</span>
+                      <span>
+                        {steps.some((s) => s.status !== "queued")
+                          ? "Re-run Pipeline"
+                          : "Migrate Project"}
+                      </span>
                       <ArrowRight className="h-3.5 w-3.5" />
                     </>
                   )}
                 </button>
 
-                <button
-                  type="button"
-                  onClick={simulateRun}
-                  disabled={isSimulating || isBatchMigrating}
-                  className="px-3.5 py-2 rounded-lg bg-neutral-800/90 hover:bg-neutral-800 border border-neutral-700/80 text-neutral-300 text-xs font-medium transition-colors cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
-                >
-                  <Play className="h-3 w-3 text-neutral-400" />
-                  <span>{isSimulating ? "Simulating..." : "Simulate"}</span>
-                </button>
-
-                {isBatchMigrating && onStopBatchMigrate && (
+                {onStopBatchMigrate && (
                   <button
                     type="button"
                     onClick={onStopBatchMigrate}
-                    className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-rose-400 text-xs font-medium transition-colors cursor-pointer"
+                    disabled={!isBatchMigrating}
+                    className={`flex items-center gap-1.5 px-3.5 py-2 rounded-lg border text-xs font-medium transition-colors ${
+                      isBatchMigrating
+                        ? "bg-rose-950/60 hover:bg-rose-900/70 border-rose-500/50 text-rose-300 cursor-pointer"
+                        : "bg-neutral-900/60 border-neutral-800 text-neutral-600 cursor-not-allowed opacity-60"
+                    }`}
                   >
-                    <Square className="h-3 w-3 fill-rose-400" />
-                    <span>Stop</span>
+                    <Square
+                      className={`h-3 w-3 ${
+                        isBatchMigrating ? "fill-rose-400 text-rose-400" : "fill-neutral-600 text-neutral-600"
+                      }`}
+                    />
+                    <span>Stop Migration</span>
                   </button>
                 )}
               </div>
@@ -1061,24 +841,47 @@ export function ProjectOverview({
                 </div>
               )}
 
-              {paginatedFiles.length === 0 ? (
-                <div className="p-10 text-center space-y-1.5">
-                  <CheckCircle2 className="h-6 w-6 text-emerald-400 mx-auto opacity-80" />
-                  <div className="text-sm font-medium text-neutral-200">
-                    {activeStep.files.length === 0
-                      ? activeStep.status === "queued"
-                        ? "Step queued — click Migrate Project to run"
-                        : "No diagnostics in this step"
-                      : "No matching issues"}
+              {activeStep.logs && activeStep.logs.length > 0 && (
+                <div className="border-b border-neutral-800/80 bg-[#090b10] px-5 py-3.5 space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px] font-mono text-neutral-400">
+                    <span>Command Output ({activeStep.logs.length} lines)</span>
                   </div>
-                  <p className="text-xs text-neutral-500">
-                    {activeStep.files.length === 0
-                      ? activeStep.status === "queued"
-                        ? "Or click Simulate to preview the 6-step flow."
-                        : "Clean pass — no files required healing."
-                      : "Try clearing your search or severity filter."}
-                  </p>
+                  <pre className="text-xs font-mono text-neutral-300 whitespace-pre-wrap break-words max-h-64 overflow-y-auto leading-relaxed">
+                    {activeStep.logs.join("\n")}
+                  </pre>
                 </div>
+              )}
+
+              {paginatedFiles.length === 0 ? (
+                activeStep.status === "running" ? (
+                  <div className="p-10 text-center space-y-2">
+                    <RefreshCw className="h-6 w-6 text-sky-400 mx-auto animate-spin" />
+                    <div className="text-sm font-medium text-neutral-200">
+                      Running {activeStep.title}...
+                    </div>
+                    <p className="text-xs text-neutral-500">
+                      Executing <code className="font-mono text-neutral-400">{activeStep.command}</code> across the project.
+                    </p>
+                  </div>
+                ) : activeStep.logs && activeStep.logs.length > 0 && activeStep.files.length === 0 ? null : (
+                  <div className="p-10 text-center space-y-1.5">
+                    <CheckCircle2 className="h-6 w-6 text-emerald-400 mx-auto opacity-80" />
+                    <div className="text-sm font-medium text-neutral-200">
+                      {activeStep.files.length === 0
+                        ? activeStep.status === "queued"
+                          ? "Step queued — click Migrate Project to run"
+                          : "No diagnostics in this step"
+                        : "No matching issues"}
+                    </div>
+                    <p className="text-xs text-neutral-500">
+                      {activeStep.files.length === 0
+                        ? activeStep.status === "queued"
+                          ? "Click Migrate Project above to start the 3-stage pipeline."
+                          : "Clean pass — no files required healing."
+                        : "Try clearing your search or severity filter."}
+                    </p>
+                  </div>
+                )
               ) : (
                 <div className="divide-y divide-neutral-800/80">
                   {paginatedFiles.map((fileGroup) => {

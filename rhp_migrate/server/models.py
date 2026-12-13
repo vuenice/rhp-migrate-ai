@@ -383,6 +383,10 @@ class WorkspaceFileContentResponse(BaseModel):
     content: str = Field(..., description="Raw text content of the file")
     size: int = Field(..., description="Size of the file in bytes")
     classification: Optional[str] = Field(None, description="PHP file classification")
+    original_content: Optional[str] = Field(
+        None,
+        description="Original pre-migration content if .originals snapshot exists",
+    )
 
 
 class WorkspaceCleanupResponse(BaseModel):
