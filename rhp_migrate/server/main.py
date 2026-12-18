@@ -23,8 +23,10 @@ logging.basicConfig(
 logger = logging.getLogger("rhp_migrate.server")
 
 from rhp_migrate.server.routes.analyze import router as analyze_router
+from rhp_migrate.server.routes.issues import router as issues_router
 from rhp_migrate.server.routes.migrate import router as migrate_router
 from rhp_migrate.server.routes.rules import router as rules_router
+from rhp_migrate.server.routes.ws import router as ws_router
 from rhp_migrate.server.workspace import (
     periodic_workspace_cleanup_task,
     router as workspace_router,
@@ -119,6 +121,8 @@ def create_app() -> FastAPI:
     app.include_router(migrate_router, prefix="/api", tags=["Migration"])
     app.include_router(rules_router, prefix="/api", tags=["Rules & Memory"])
     app.include_router(workspace_router, prefix="/api", tags=["Workspace"])
+    app.include_router(issues_router, prefix="/api", tags=["Issues"])
+    app.include_router(ws_router, prefix="/api", tags=["WebSocket"])
 
 
     @app.get("/", tags=["Health"])

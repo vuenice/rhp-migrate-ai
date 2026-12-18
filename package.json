@@ -3,20 +3,26 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "node init && next dev",
-    "dev:all": "node init && ./run.sh",
-    "build": "node init && next build",
-    "start": "node init && next start",
+    "dev": "next dev",
+    "dev:all": "./run.sh",
+    "build": "next build",
+    "start": "next start",
     "lint": "next lint"
   },
   "dependencies": {
+    "@base-ui/react": "^1.10.0",
     "@monaco-editor/react": "^4.7.0",
+    "@ui-sdk/core": "^0.1.0-beta.24",
+    "@ui-sdk/react": "^0.1.0-beta.24",
+    "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "lucide-react": "^0.468.0",
     "next": "^14.2.20",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "tailwind-merge": "^2.5.5"
+    "tailwind-merge": "^2.5.5",
+    "tailwindcss-animate": "^1.0.7",
+    "tw-animate-css": "^1.5.0"
   },
   "devDependencies": {
     "@types/node": "^20.17.9",

@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Optional, Sequence, Union
 
 from rhp_migrate.ai.client import LLMRunner
+from rhp_migrate.ai.toon import format_errors_toon
 from rhp_migrate.ai.evaluation_models import (
     CodeSample,
     ContextMdProposal,
@@ -102,8 +103,22 @@ class MigrationCritic:
             "## 3. `rhp lint` Diagnostics",
         ])
         if lint_report and lint_report.diagnostics:
-            for d in lint_report.diagnostics:
-                parts.append(f"- Line {d.line}:{d.column} [{d.rule_id}] ({d.severity}): {d.message}")
+            lint_errors = [
+                {
+                    "file_path": str(getattr(d, "file", None) or file_path),
+                    "error_code": d.rule_id or "RHP-lint-001",
+                    "error_msg": f"line {d.line}:{d.column} ({d.severity}): {d.message}",
+                }
+                for d in lint_report.diagnostics
+            ]
+            parts.append(
+                format_errors_toon(
+                    lint_errors,
+                    passed_files=[],
+                    error_key="lint_errors",
+                    docs_hint_code=lint_errors[0]["error_code"],
+                )
+            )
         else:
             parts.append("- No lint diagnostics reported.")
 
@@ -112,8 +127,22 @@ class MigrationCritic:
             "## 4. `rhp check` Compiler Diagnostics",
         ])
         if check_report and check_report.diagnostics:
-            for d in check_report.diagnostics:
-                parts.append(f"- Line {d.line}:{d.column} [{d.code or 'ERR'}]: {d.message}")
+            check_errors = [
+                {
+                    "file_path": str(getattr(d, "file", None) or file_path),
+                    "error_code": d.code or "RHP-ERR",
+                    "error_msg": f"line {d.line}:{d.column}: {d.message}",
+                }
+                for d in check_report.diagnostics
+            ]
+            parts.append(
+                format_errors_toon(
+                    check_errors,
+                    passed_files=[],
+                    error_key="compiler_errors",
+                    docs_hint_code=check_errors[0]["error_code"],
+                )
+            )
         else:
             parts.append("- Clean: 0 compiler errors.")
 

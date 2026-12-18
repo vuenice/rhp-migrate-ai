@@ -417,3 +417,62 @@ def test_server_workspace_lifecycle_api(monkeypatch, tmp_path):
     assert "OrderController extends Controller" in file_res.json()["content"]
     assert file_res.json()["classification"] == "Controller"
 
+
+def test_resolve_migrated_path(tmp_path) -> None:
+    """Verify _resolve_migrated_path resolves .php/.blade.php renamed to .rhp."""
+    from rhp_migrate.server.routes.migrate import _resolve_migrated_path
+
+    # Regular .php renamed to .rhp
+    php_file = tmp_path / "ViewBlockPreferences.php"
+    rhp_file = tmp_path / "ViewBlockPreferences.rhp"
+    rhp_file.write_text("<?rhp\n", encoding="utf-8")
+    assert _resolve_migrated_path(php_file) == rhp_file
+
+    # Blade .blade.php renamed to .blade.rhp
+    blade_php = tmp_path / "index.blade.php"
+    blade_rhp = tmp_path / "index.blade.rhp"
+    blade_rhp.write_text("{{ $x }}\n", encoding="utf-8")
+    assert _resolve_migrated_path(blade_php) == blade_rhp
+
+    # Existing .php stays .php
+    existing_php = tmp_path / "Unchanged.php"
+    existing_php.write_text("<?php\n", encoding="utf-8")
+    assert _resolve_migrated_path(existing_php) == existing_php
+
+
+def test_report_issue_api(monkeypatch, tmp_path) -> None:
+    """Verify /api/issues/report persists Markdown + JSON reports and returns a GitHub link."""
+    issues_dir = tmp_path / "issues"
+    monkeypatch.setenv("RHP_ISSUES_DIR", str(issues_dir))
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.delenv("RHP_GITHUB_TOKEN", raising=False)
+
+    payload = {
+        "title": "Unclear diagnostic in 3. rhp lint (RHP-LINT)",
+        "user_note": "No file path or message was displayed.",
+        "workspace_id": "ws-123",
+        "step_number": 3,
+        "step_title": "3. rhp lint",
+        "command": "rhp lint . --format=json --fix",
+        "exit_code_text": "1 (1 files)",
+        "file_path": "",
+        "diagnostic": {"code": "RHP-LINT", "line": 1, "column": 1, "severity": "warning", "message": ""},
+        "logs": ["Linted project: 1 diagnostic(s) reported.", "  [WARNING] :1:1 (RHP-LINT)"],
+        "raw_output": "{\"status\": \"warning\"}",
+    }
+
+    res = client.post("/api/issues/report", json=payload)
+    assert res.status_code == 200
+    data = res.json()
+    assert data["status"] == "saved"
+    assert data["issue_id"].startswith("issue-")
+    assert "Unclear diagnostic in 3. rhp lint" in data["markdown"]
+    assert "No file path or message was displayed." in data["markdown"]
+    assert data["github_new_issue_url"].startswith("https://github.com/vuenice/rhp-migrate-ai/issues/new?")
+
+    md_file = Path(data["markdown_path"])
+    json_file = Path(data["json_path"])
+    assert md_file.is_file()
+    assert json_file.is_file()
+    assert "RHP-LINT" in json_file.read_text(encoding="utf-8")
+

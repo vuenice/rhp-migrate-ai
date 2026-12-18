@@ -1,0 +1,757 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Project Overview 2 - 3-Stage / 6-Step Migration Dashboard</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500;600&family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+  <style>
+    body { font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif; }
+    code, pre, .font-mono { font-family: 'Fira Code', monospace; }
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: rgba(0,0,0,0.2); }
+    ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.15); border-radius: 3px; }
+    ::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,0.25); }
+    .pulse-glow {
+      box-shadow: 0 0 15px rgba(16, 185, 129, 0.35);
+    }
+  </style>
+</head>
+<body class="bg-[#090a0f] text-neutral-100 min-h-screen antialiased flex flex-col selection:bg-emerald-500/30 selection:text-emerald-200">
+
+  <!-- TOP APP NAV -->
+  <header class="border-b border-neutral-800/80 bg-[#0d0e15]/90 backdrop-blur sticky top-0 z-50 px-6 py-3.5 flex items-center justify-between">
+    <div class="flex items-center gap-4">
+      <div class="flex items-center gap-2.5">
+        <div class="h-8 w-8 rounded-lg bg-gradient-to-tr from-emerald-600 to-teal-400 flex items-center justify-center font-bold text-black text-sm shadow-md shadow-emerald-500/20">
+          R
+        </div>
+        <div>
+          <div class="flex items-center gap-2">
+            <span class="font-bold text-sm tracking-tight text-white">RHP Migrate AI</span>
+            <span class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">Dashboard v2.0</span>
+            <span class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-neutral-800 text-neutral-300 border border-neutral-700">Project Overview 2 (Planning)</span>
+          </div>
+          <p class="text-[11px] text-neutral-400">Whole-Project 3-Stage Pipeline • Error-Triggered Sparse AI</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- Active Workspace & Global Status -->
+    <div class="flex items-center gap-3">
+      <div class="hidden md:flex items-center gap-2 px-3 py-1.5 rounded-lg bg-neutral-900 border border-neutral-800 text-xs">
+        <span class="h-2 w-2 rounded-full bg-emerald-400 animate-pulse"></span>
+        <span class="text-neutral-400">Target:</span>
+        <span class="font-mono text-emerald-300 font-medium">mini-blog (PHP 8.2 &rarr; RHP)</span>
+      </div>
+
+      <div class="flex items-center gap-2">
+        <button onclick="simulateRun()" id="runBtn" class="flex items-center gap-2 px-4 py-1.5 rounded-lg bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-semibold shadow-lg shadow-emerald-900/30 transition-all cursor-pointer">
+          <svg class="w-3.5 h-3.5 fill-current" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
+          <span>Migrate Project</span>
+        </button>
+        <button onclick="resetDemo()" class="px-3 py-1.5 rounded-lg bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-neutral-300 text-xs transition-colors cursor-pointer">
+          Reset Demo
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- MAIN CONTAINER -->
+  <main class="flex-1 max-w-[1600px] w-full mx-auto p-6 space-y-6">
+
+    <!-- HERO HEADER & METRICS -->
+    <div class="grid grid-cols-1 lg:grid-cols-4 gap-4">
+      <div class="lg:col-span-3 p-5 rounded-2xl bg-gradient-to-r from-neutral-900 via-neutral-900/90 to-[#0e1017] border border-neutral-800 relative overflow-hidden">
+        <div class="absolute -right-10 -bottom-10 w-60 h-60 bg-emerald-500/5 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="flex flex-wrap items-center justify-between gap-4">
+          <div class="space-y-1.5 max-w-2xl">
+            <div class="flex items-center gap-2">
+              <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-950/60 text-emerald-400 border border-emerald-800 text-[11px] font-mono">
+                <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
+                Architecture Redesign: Whole-Project Sparse AI
+              </span>
+              <span class="text-xs text-neutral-500 font-mono">rhp.toml ✓ Active</span>
+            </div>
+            <h1 class="text-xl font-bold tracking-tight text-white flex items-center gap-2">
+              <span>Migrate PHP to RHP</span>
+            </h1>
+            <p class="text-xs text-neutral-400 leading-relaxed">
+              Deterministic tools (<code class="text-neutral-300 bg-neutral-800 px-1 py-0.5 rounded">rhp migrate</code>, <code class="text-neutral-300 bg-neutral-800 px-1 py-0.5 rounded">rhp lint</code>, <code class="text-neutral-300 bg-neutral-800 px-1 py-0.5 rounded">rhp build</code>) execute across the entire codebase first. AI operations are triggered <strong>only</strong> on specific errors and warnings to diagnose and heal failing use cases.
+            </p>
+          </div>
+
+          <!-- Progress Ring Card -->
+          <div class="flex items-center gap-4 bg-neutral-950/80 p-3.5 rounded-xl border border-neutral-800 shrink-0">
+            <div class="text-right">
+              <div class="text-[11px] text-neutral-400 uppercase tracking-wider font-semibold">Overall Pipeline</div>
+              <div class="text-xl font-bold text-white font-mono" id="pipelineStatusText">Step 3 of 6</div>
+              <div class="text-[10px] text-emerald-400 font-mono">Stage 2: Lint In Progress</div>
+            </div>
+            <div class="relative w-12 h-12 flex items-center justify-center">
+              <svg class="w-12 h-12 transform -rotate-90">
+                <circle cx="24" cy="24" r="20" stroke="currentColor" stroke-width="4" class="text-neutral-800" fill="transparent"/>
+                <circle id="progressCircle" cx="24" cy="24" r="20" stroke="currentColor" stroke-width="4" class="text-emerald-400 transition-all duration-500" fill="transparent" stroke-dasharray="125.6" stroke-dashoffset="62.8"/>
+              </svg>
+              <span class="absolute text-[11px] font-bold font-mono" id="progressPercent">50%</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Quick Metrics Summary -->
+      <div class="grid grid-cols-2 gap-3 lg:col-span-1">
+        <div class="p-3.5 rounded-xl bg-neutral-900/80 border border-neutral-800 flex flex-col justify-between">
+          <span class="text-[11px] text-neutral-400">Total Scanned</span>
+          <div class="text-2xl font-bold font-mono text-white mt-1">28 <span class="text-xs text-neutral-500 font-sans font-normal">files</span></div>
+          <span class="text-[10px] text-emerald-400 mt-1">24 Clean (0 AI calls)</span>
+        </div>
+        <div class="p-3.5 rounded-xl bg-neutral-900/80 border border-neutral-800 flex flex-col justify-between">
+          <span class="text-[11px] text-neutral-400">Errors Flagged</span>
+          <div class="text-2xl font-bold font-mono text-amber-400 mt-1">4 <span class="text-xs text-neutral-500 font-sans font-normal">files</span></div>
+          <span class="text-[10px] text-amber-300/80 mt-1">Triggered targeted AI</span>
+        </div>
+        <div class="p-3.5 rounded-xl bg-neutral-900/80 border border-neutral-800 flex flex-col justify-between">
+          <span class="text-[11px] text-neutral-400">Deterministic Edits</span>
+          <div class="text-2xl font-bold font-mono text-teal-400 mt-1">142</div>
+          <span class="text-[10px] text-neutral-500 mt-1">Tags, Http, Strict ==</span>
+        </div>
+        <div class="p-3.5 rounded-xl bg-neutral-900/80 border border-neutral-800 flex flex-col justify-between">
+          <span class="text-[11px] text-neutral-400">Token Cost Saved</span>
+          <div class="text-2xl font-bold font-mono text-emerald-400 mt-1">$0.84</div>
+          <span class="text-[10px] text-emerald-400/80 mt-1">86% savings vs eager</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- 6-STEP VISUAL PIPELINE RAIL -->
+    <div class="bg-neutral-900/70 border border-neutral-800 rounded-2xl p-5 space-y-4">
+      <div class="flex items-center justify-between">
+        <div class="flex items-center gap-2">
+          <h2 class="text-sm font-bold text-white uppercase tracking-wider flex items-center gap-2">
+            <svg class="w-4 h-4 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2"/></svg>
+            Pipeline Execution Stepper (6 Steps Total)
+          </h2>
+          <span class="text-[11px] text-neutral-400">• Click any step to inspect errors, files, and AI logs</span>
+        </div>
+        <div class="flex items-center gap-2 text-xs">
+          <span class="flex items-center gap-1 text-[11px] text-neutral-400"><span class="w-2 h-2 rounded-full bg-emerald-400"></span> Completed</span>
+          <span class="flex items-center gap-1 text-[11px] text-neutral-400"><span class="w-2 h-2 rounded-full bg-sky-400 animate-ping"></span> In Progress</span>
+          <span class="flex items-center gap-1 text-[11px] text-neutral-400"><span class="w-2 h-2 rounded-full bg-neutral-600"></span> Queued</span>
+        </div>
+      </div>
+
+      <!-- STEP CARDS GRID -->
+      <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-6 gap-3" id="stepRail">
+
+        <!-- STEP 1 -->
+        <div onclick="selectStep(1)" id="stepCard1" class="step-card group p-3.5 rounded-xl border border-emerald-500/40 bg-emerald-950/20 cursor-pointer transition-all hover:border-emerald-400">
+          <div class="flex items-center justify-between text-[11px] mb-2 font-mono">
+            <span class="text-neutral-400 font-semibold">STAGE 1</span>
+            <span class="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 text-[10px] font-bold">DONE</span>
+          </div>
+          <div class="text-xs font-semibold text-white group-hover:text-emerald-300 transition-colors">1. rhp migrate</div>
+          <div class="text-[11px] text-neutral-400 mt-0.5">Whole Project</div>
+          <div class="mt-3 pt-2.5 border-t border-neutral-800 text-[10px] space-y-1">
+            <div class="flex justify-between text-neutral-400">
+              <span>Scanned:</span> <span class="font-mono text-white">28 files</span>
+            </div>
+            <div class="flex justify-between text-amber-300">
+              <span>Errors/Warns:</span> <span class="font-mono font-bold">2 files</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- STEP 2 -->
+        <div onclick="selectStep(2)" id="stepCard2" class="step-card group p-3.5 rounded-xl border border-emerald-500/40 bg-emerald-950/20 cursor-pointer transition-all hover:border-emerald-400">
+          <div class="flex items-center justify-between text-[11px] mb-2 font-mono">
+            <span class="text-neutral-400 font-semibold">STAGE 1-AI</span>
+            <span class="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 text-[10px] font-bold">HEALED</span>
+          </div>
+          <div class="text-xs font-semibold text-white group-hover:text-emerald-300 transition-colors">2. AI Migrate Healer</div>
+          <div class="text-[11px] text-neutral-400 mt-0.5">Root-Cause Analysis</div>
+          <div class="mt-3 pt-2.5 border-t border-neutral-800 text-[10px] space-y-1">
+            <div class="flex justify-between text-neutral-400">
+              <span>AI Target:</span> <span class="font-mono text-white">2 files</span>
+            </div>
+            <div class="flex justify-between text-emerald-400">
+              <span>Healed Units:</span> <span class="font-mono font-bold">3 units</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- STEP 3 (ACTIVE) -->
+        <div onclick="selectStep(3)" id="stepCard3" class="step-card group p-3.5 rounded-xl border-2 border-sky-400 bg-sky-950/30 cursor-pointer transition-all pulse-glow">
+          <div class="flex items-center justify-between text-[11px] mb-2 font-mono">
+            <span class="text-sky-300 font-bold">STAGE 2</span>
+            <span class="flex items-center gap-1 px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-300 text-[10px] font-bold">
+              <span class="w-1.5 h-1.5 rounded-full bg-sky-400 animate-ping"></span>
+              RUNNING
+            </span>
+          </div>
+          <div class="text-xs font-semibold text-sky-200">3. rhp lint</div>
+          <div class="text-[11px] text-neutral-300 mt-0.5">Whole Project (--fix)</div>
+          <div class="mt-3 pt-2.5 border-t border-sky-900/60 text-[10px] space-y-1">
+            <div class="flex justify-between text-neutral-300">
+              <span>Lint Issues:</span> <span class="font-mono font-bold text-amber-300">5 diagnostics</span>
+            </div>
+            <div class="flex justify-between text-sky-300">
+              <span>Flagged Files:</span> <span class="font-mono font-bold">2 files</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- STEP 4 -->
+        <div onclick="selectStep(4)" id="stepCard4" class="step-card group p-3.5 rounded-xl border border-neutral-800 bg-neutral-900/40 cursor-pointer transition-all hover:border-neutral-700 opacity-80">
+          <div class="flex items-center justify-between text-[11px] mb-2 font-mono">
+            <span class="text-neutral-500 font-semibold">STAGE 2-AI</span>
+            <span class="px-2 py-0.5 rounded-full bg-neutral-800 text-neutral-400 text-[10px]">QUEUED</span>
+          </div>
+          <div class="text-xs font-semibold text-neutral-300 group-hover:text-white transition-colors">4. AI Lint Healer</div>
+          <div class="text-[11px] text-neutral-500 mt-0.5">Strict Types & Casing</div>
+          <div class="mt-3 pt-2.5 border-t border-neutral-800 text-[10px] space-y-1">
+            <div class="flex justify-between text-neutral-500">
+              <span>Awaiting:</span> <span class="font-mono text-neutral-400">Step 3 Lint</span>
+            </div>
+            <div class="flex justify-between text-neutral-500">
+              <span>Scope:</span> <span class="font-mono text-neutral-400">Flagged only</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- STEP 5 -->
+        <div onclick="selectStep(5)" id="stepCard5" class="step-card group p-3.5 rounded-xl border border-neutral-800 bg-neutral-900/40 cursor-pointer transition-all hover:border-neutral-700 opacity-80">
+          <div class="flex items-center justify-between text-[11px] mb-2 font-mono">
+            <span class="text-neutral-500 font-semibold">STAGE 3</span>
+            <span class="px-2 py-0.5 rounded-full bg-neutral-800 text-neutral-400 text-[10px]">QUEUED</span>
+          </div>
+          <div class="text-xs font-semibold text-neutral-300 group-hover:text-white transition-colors">5. rhp build</div>
+          <div class="text-[11px] text-neutral-500 mt-0.5">AOT Compiler Check</div>
+          <div class="mt-3 pt-2.5 border-t border-neutral-800 text-[10px] space-y-1">
+            <div class="flex justify-between text-neutral-500">
+              <span>Target:</span> <span class="font-mono text-neutral-400">Project binary</span>
+            </div>
+            <div class="flex justify-between text-neutral-500">
+              <span>Format:</span> <span class="font-mono text-neutral-400">NDJSON</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- STEP 6 -->
+        <div onclick="selectStep(6)" id="stepCard6" class="step-card group p-3.5 rounded-xl border border-neutral-800 bg-neutral-900/40 cursor-pointer transition-all hover:border-neutral-700 opacity-80">
+          <div class="flex items-center justify-between text-[11px] mb-2 font-mono">
+            <span class="text-neutral-500 font-semibold">STAGE 3-AI</span>
+            <span class="px-2 py-0.5 rounded-full bg-neutral-800 text-neutral-400 text-[10px]">QUEUED</span>
+          </div>
+          <div class="text-xs font-semibold text-neutral-300 group-hover:text-white transition-colors">6. AI Compiler Healer</div>
+          <div class="text-[11px] text-neutral-500 mt-0.5">AOT Type Contracts</div>
+          <div class="mt-3 pt-2.5 border-t border-neutral-800 text-[10px] space-y-1">
+            <div class="flex justify-between text-neutral-500">
+              <span>Max Retries:</span> <span class="font-mono text-neutral-400">3 turns</span>
+            </div>
+            <div class="flex justify-between text-neutral-500">
+              <span>Feedback:</span> <span class="font-mono text-neutral-400">Critic loop</span>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </div>
+
+    <!-- MAIN TWO-COLUMN DASHBOARD CONTENT -->
+    <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+
+      <!-- LEFT 2 COLS: ACTIVE STEP DETAILS & LOGS -->
+      <div class="lg:col-span-2 space-y-4">
+
+        <!-- STEP DETAILS HEADER CARD -->
+        <div class="bg-neutral-900/90 border border-neutral-800 rounded-2xl p-5 space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-neutral-800">
+            <div>
+              <div class="flex items-center gap-2">
+                <span id="selectedStepBadge" class="px-2.5 py-0.5 rounded-md text-xs font-mono font-bold bg-sky-500/20 text-sky-300 border border-sky-500/30">
+                  STEP 3 OF 6
+                </span>
+                <h3 id="selectedStepTitle" class="text-base font-bold text-white">Whole-Project Linting (`rhp lint`)</h3>
+              </div>
+              <p id="selectedStepDesc" class="text-xs text-neutral-400 mt-1">
+                Executes native linter across all project files to enforce casing, strict types, and RHP code style.
+              </p>
+            </div>
+
+            <!-- TABS -->
+            <div class="flex items-center bg-neutral-950 p-1 rounded-xl border border-neutral-800 text-xs">
+              <button onclick="switchDetailTab('errors')" id="tabBtnErrors" class="px-3 py-1.5 rounded-lg bg-neutral-800 text-white font-medium transition-colors">
+                Command Output & Errors (<span id="errorCountTab">5</span>)
+              </button>
+              <button onclick="switchDetailTab('aiLogs')" id="tabBtnAILogs" class="px-3 py-1.5 rounded-lg text-neutral-400 hover:text-white font-medium transition-colors">
+                AI Reasoning & LLM Logs (<span id="aiLogCountTab">2</span>)
+              </button>
+            </div>
+          </div>
+
+          <!-- TAB CONTENT 1: COMMAND OUTPUT & ERRORS IN FILES -->
+          <div id="tabErrorsContent" class="space-y-4">
+            <!-- Command Invocation Bar -->
+            <div class="p-3 rounded-xl bg-black/60 border border-neutral-800 flex items-center justify-between text-xs font-mono">
+              <div class="flex items-center gap-2 text-neutral-300">
+                <span class="text-emerald-400 font-bold">$</span>
+                <span id="cliCommandText" class="text-white">rhp lint . --format=json --fix</span>
+              </div>
+              <div class="flex items-center gap-2">
+                <span class="text-[11px] text-neutral-400">Exit Code:</span>
+                <span id="cliExitCode" class="px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-300 font-bold">1 (Diagnostics found)</span>
+              </div>
+            </div>
+
+            <!-- Affected Files List with Accordion Errors -->
+            <div class="space-y-2.5">
+              <div class="flex items-center justify-between text-xs text-neutral-400">
+                <span class="uppercase tracking-wider font-semibold text-[11px]">Impacted Files & Diagnostics</span>
+                <span>2 files with diagnostics (26 files clean)</span>
+              </div>
+
+              <!-- FILE 1 -->
+              <div class="rounded-xl border border-neutral-800 bg-neutral-950/70 overflow-hidden">
+                <div class="p-3 bg-neutral-900/60 flex items-center justify-between cursor-pointer hover:bg-neutral-900" onclick="toggleFileDetails('fileDetails1')">
+                  <div class="flex items-center gap-2.5">
+                    <span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-500/10 text-amber-300 border border-amber-500/30">3 ISSUES</span>
+                    <span class="font-mono text-xs font-semibold text-white">app/Controllers/PostController.php</span>
+                    <span class="text-[11px] text-neutral-500 font-mono">PSR-4: App\Controllers\PostController</span>
+                  </div>
+                  <div class="flex items-center gap-3">
+                    <span class="text-[11px] text-neutral-400">Trigger: AI Lint Healing</span>
+                    <svg class="w-4 h-4 text-neutral-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
+                  </div>
+                </div>
+
+                <div id="fileDetails1" class="p-3 border-t border-neutral-800 space-y-2 text-xs">
+                  <!-- Diagnostic 1 -->
+                  <div class="p-2.5 rounded-lg bg-neutral-900/90 border border-amber-500/30 flex items-start justify-between gap-3">
+                    <div class="space-y-1">
+                      <div class="flex items-center gap-2">
+                        <span class="font-mono text-amber-400 font-bold text-[11px]">[RHP-LNT-001]</span>
+                        <span class="text-neutral-400 font-mono text-[11px]">Line 24:12</span>
+                        <span class="px-1.5 py-0.2 rounded bg-amber-950 text-amber-300 text-[10px] uppercase">WARNING</span>
+                      </div>
+                      <div class="text-neutral-200">Missing explicit parameter type hint <code class="text-amber-200 font-mono">$request</code> on public method <code class="text-emerald-300 font-mono">store()</code>.</div>
+                      <div class="text-[11px] text-neutral-400 font-mono bg-black/40 p-1.5 rounded mt-1">
+                        - public function store($request) {<br>
+                        + public function store(Request $request): Response {
+                      </div>
+                    </div>
+                    <span class="px-2 py-1 rounded bg-sky-950 text-sky-300 border border-sky-800 text-[10px] shrink-0 font-mono">Passed to Step 4 AI</span>
+                  </div>
+
+                  <!-- Diagnostic 2 -->
+                  <div class="p-2.5 rounded-lg bg-neutral-900/90 border border-amber-500/30 flex items-start justify-between gap-3">
+                    <div class="space-y-1">
+                      <div class="flex items-center gap-2">
+                        <span class="font-mono text-amber-400 font-bold text-[11px]">[RHP-LNT-004]</span>
+                        <span class="text-neutral-400 font-mono text-[11px]">Line 42:8</span>
+                        <span class="px-1.5 py-0.2 rounded bg-amber-950 text-amber-300 text-[10px] uppercase">WARNING</span>
+                      </div>
+                      <div class="text-neutral-200">Non-standard method naming casing <code class="text-amber-200 font-mono">find_by_slug</code> should use camelCase <code class="text-emerald-300 font-mono">findBySlug</code>.</div>
+                    </div>
+                    <span class="px-2 py-1 rounded bg-sky-950 text-sky-300 border border-sky-800 text-[10px] shrink-0 font-mono">Passed to Step 4 AI</span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- FILE 2 -->
+              <div class="rounded-xl border border-neutral-800 bg-neutral-950/70 overflow-hidden">
+                <div class="p-3 bg-neutral-900/60 flex items-center justify-between cursor-pointer hover:bg-neutral-900" onclick="toggleFileDetails('fileDetails2')">
+                  <div class="flex items-center gap-2.5">
+                    <span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-500/10 text-amber-300 border border-amber-500/30">2 ISSUES</span>
+                    <span class="font-mono text-xs font-semibold text-white">routes/api.php</span>
+                    <span class="text-[11px] text-neutral-500 font-mono">Routes / Endpoints</span>
+                  </div>
+                  <div class="flex items-center gap-3">
+                    <span class="text-[11px] text-neutral-400">Trigger: AI Lint Healing</span>
+                    <svg class="w-4 h-4 text-neutral-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
+                  </div>
+                </div>
+
+                <div id="fileDetails2" class="p-3 border-t border-neutral-800 space-y-2 text-xs">
+                  <div class="p-2.5 rounded-lg bg-neutral-900/90 border border-amber-500/30 flex items-start justify-between gap-3">
+                    <div class="space-y-1">
+                      <div class="flex items-center gap-2">
+                        <span class="font-mono text-amber-400 font-bold text-[11px]">[RHP-LNT-009]</span>
+                        <span class="text-neutral-400 font-mono text-[11px]">Line 12:5</span>
+                        <span class="px-1.5 py-0.2 rounded bg-amber-950 text-amber-300 text-[10px] uppercase">WARNING</span>
+                      </div>
+                      <div class="text-neutral-200">Untyped closure parameter <code class="text-amber-200 font-mono">function ($id)</code> in route registration. Must declare explicit type <code class="text-emerald-300 font-mono">function (int $id): Response</code>.</div>
+                    </div>
+                    <span class="px-2 py-1 rounded bg-sky-950 text-sky-300 border border-sky-800 text-[10px] shrink-0 font-mono">Passed to Step 4 AI</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- TAB CONTENT 2: AI REASONING & LLM LOGS -->
+          <div id="tabAILogsContent" class="space-y-4 hidden">
+            <div class="p-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs flex items-center justify-between">
+              <span class="text-neutral-400">Model: <code class="text-emerald-300">gemini-2.5-pro</code> • Active Turn Strategy: <strong class="text-white">Use-Case Root Cause Diagnosis</strong></span>
+              <span class="text-neutral-400 font-mono text-[11px]">Spent: $0.0072 (2 turns)</span>
+            </div>
+
+            <!-- LOG ENTRY 1 -->
+            <div class="p-4 rounded-xl bg-neutral-950 border border-neutral-800 space-y-3 text-xs">
+              <div class="flex items-center justify-between pb-2 border-b border-neutral-800/80">
+                <div class="flex items-center gap-2">
+                  <span class="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 font-mono text-[10px]">AI TURN #1</span>
+                  <span class="font-mono font-semibold text-white">app/Controllers/PostController.php::store</span>
+                </div>
+                <span class="text-[11px] text-neutral-400 font-mono">Latency: 1.2s • 840 tokens</span>
+              </div>
+
+              <!-- Root Cause Explanation Box -->
+              <div class="p-3 rounded-lg bg-neutral-900/90 border border-emerald-500/30 space-y-1.5">
+                <div class="text-[11px] font-semibold text-emerald-400 flex items-center gap-1.5">
+                  <svg class="w-3.5 h-3.5 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+                  Why 'rhp migrate' was unsuccessful for this use case:
+                </div>
+                <p class="text-neutral-300 leading-relaxed text-[11.5px]">
+                  The native deterministic <code class="font-mono text-neutral-200">rhp migrate</code> tool successfully upgraded the superglobals and stripped opening tags, but it was unable to disambiguate the parameter contract for <code class="font-mono text-neutral-200">store($request)</code> because Laravel controller methods can accept either <code class="font-mono text-emerald-300">Request</code>, specialized <code class="font-mono text-emerald-300">PostStoreRequest</code>, or primitive IDs. Static AST analysis shows calls to <code class="font-mono text-neutral-200">$request->validated()</code>, confirming it requires a typed <code class="font-mono text-emerald-300">Request</code> facade injection and a return type of <code class="font-mono text-emerald-300">Response</code>.
+                </p>
+              </div>
+
+              <!-- Transformed Diff Preview -->
+              <div class="space-y-1">
+                <div class="text-[10px] uppercase font-mono tracking-wider text-neutral-400">Proposed Code Healing:</div>
+                <pre class="p-2.5 rounded-lg bg-black/80 border border-neutral-800 text-[11px] font-mono overflow-x-auto text-neutral-300 leading-relaxed">
+<span class="text-neutral-500">// Unit: PostController::store</span>
+<span class="text-rose-400">- public function store($request) {</span>
+<span class="text-rose-400">-     $data = $request->all();</span>
+<span class="text-rose-400">-     return Post::create($data);</span>
+<span class="text-rose-400">- }</span>
+<span class="text-emerald-400">+ public function store(Request $request): Response {</span>
+<span class="text-emerald-400">+     dict&lt;string, mixed&gt; $data = $request->validated();</span>
+<span class="text-emerald-400">+     Post $post = Post::create($data);</span>
+<span class="text-emerald-400">+     return Response::json($post, 201);</span>
+<span class="text-emerald-400">+ }</span></pre>
+              </div>
+
+              <!-- Continuous Improvement proposal -->
+              <div class="flex items-center justify-between text-[11px] text-neutral-400 pt-1">
+                <span class="flex items-center gap-1.5 text-amber-300">
+                  <svg class="w-3.5 h-3.5 text-amber-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/></svg>
+                  Critic Proposal: Logged missed deterministic opportunity to .rhp/feedback/pending_context.md
+                </span>
+                <span class="font-mono text-emerald-400">Status: Verified ✓</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- WHOLE-PROJECT FILES OVERVIEW TABLE -->
+        <div class="bg-neutral-900/90 border border-neutral-800 rounded-2xl p-5 space-y-3">
+          <div class="flex items-center justify-between">
+            <h3 class="text-sm font-bold text-white uppercase tracking-wider flex items-center gap-2">
+              <svg class="w-4 h-4 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/></svg>
+              Project Files Status Matrix
+            </h3>
+            <div class="text-xs text-neutral-400">
+              Showing 28 files across 6 stages
+            </div>
+          </div>
+
+          <div class="overflow-x-auto">
+            <table class="w-full text-left text-xs font-mono">
+              <thead>
+                <tr class="border-b border-neutral-800 text-neutral-400 text-[11px]">
+                  <th class="py-2.5 px-3">File Path</th>
+                  <th class="py-2.5 px-2">Stage 1 (Migrate)</th>
+                  <th class="py-2.5 px-2">Stage 2 (Lint)</th>
+                  <th class="py-2.5 px-2">Stage 3 (Build)</th>
+                  <th class="py-2.5 px-2">AI Interventions</th>
+                  <th class="py-2.5 px-3 text-right">Status</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-neutral-800/60">
+                <tr class="hover:bg-neutral-800/40 transition-colors">
+                  <td class="py-2.5 px-3 font-semibold text-white">app/Models/User.php</td>
+                  <td class="py-2.5 px-2 text-emerald-400">✓ Clean (8 edits)</td>
+                  <td class="py-2.5 px-2 text-emerald-400">✓ 0 issues</td>
+                  <td class="py-2.5 px-2 text-neutral-500">Pending</td>
+                  <td class="py-2.5 px-2 text-neutral-400">0 calls ($0.00)</td>
+                  <td class="py-2.5 px-3 text-right"><span class="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 text-[10px]">Clean</span></td>
+                </tr>
+                <tr class="hover:bg-neutral-800/40 transition-colors bg-amber-950/10">
+                  <td class="py-2.5 px-3 font-semibold text-white">app/Controllers/PostController.php</td>
+                  <td class="py-2.5 px-2 text-amber-300">⚠ 1 warning</td>
+                  <td class="py-2.5 px-2 text-amber-300">⚠ 3 lints</td>
+                  <td class="py-2.5 px-2 text-neutral-500">Pending</td>
+                  <td class="py-2.5 px-2 text-sky-400">1 healed ($0.0035)</td>
+                  <td class="py-2.5 px-3 text-right"><span class="px-2 py-0.5 rounded bg-amber-500/10 text-amber-300 border border-amber-500/30 text-[10px]">AI Healing</span></td>
+                </tr>
+                <tr class="hover:bg-neutral-800/40 transition-colors">
+                  <td class="py-2.5 px-3 font-semibold text-white">app/Models/Post.php</td>
+                  <td class="py-2.5 px-2 text-emerald-400">✓ Clean (12 edits)</td>
+                  <td class="py-2.5 px-2 text-emerald-400">✓ 0 issues</td>
+                  <td class="py-2.5 px-2 text-neutral-500">Pending</td>
+                  <td class="py-2.5 px-2 text-neutral-400">0 calls ($0.00)</td>
+                  <td class="py-2.5 px-3 text-right"><span class="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 text-[10px]">Clean</span></td>
+                </tr>
+                <tr class="hover:bg-neutral-800/40 transition-colors bg-amber-950/10">
+                  <td class="py-2.5 px-3 font-semibold text-white">routes/api.php</td>
+                  <td class="py-2.5 px-2 text-emerald-400">✓ Clean</td>
+                  <td class="py-2.5 px-2 text-amber-300">⚠ 1 lint</td>
+                  <td class="py-2.5 px-2 text-neutral-500">Pending</td>
+                  <td class="py-2.5 px-2 text-sky-400">Queued for Step 4</td>
+                  <td class="py-2.5 px-3 text-right"><span class="px-2 py-0.5 rounded bg-sky-500/10 text-sky-300 border border-sky-500/30 text-[10px]">In Lint</span></td>
+                </tr>
+                <tr class="hover:bg-neutral-800/40 transition-colors">
+                  <td class="py-2.5 px-3 font-semibold text-white">app/Services/PaymentService.php</td>
+                  <td class="py-2.5 px-2 text-emerald-400">✓ Clean (4 edits)</td>
+                  <td class="py-2.5 px-2 text-emerald-400">✓ 0 issues</td>
+                  <td class="py-2.5 px-2 text-neutral-500">Pending</td>
+                  <td class="py-2.5 px-2 text-neutral-400">0 calls ($0.00)</td>
+                  <td class="py-2.5 px-3 text-right"><span class="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 text-[10px]">Clean</span></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- RIGHT COL: INTEGRATED ACTIVE HEURISTICS & LEARNED RULES (MOVED FROM SIDEBAR) -->
+      <div class="space-y-4">
+        <div class="bg-neutral-900/90 border border-neutral-800 rounded-2xl p-5 space-y-4 sticky top-20">
+          <div class="flex items-center justify-between pb-3 border-b border-neutral-800">
+            <div>
+              <div class="flex items-center gap-2">
+                <span class="p-1.5 rounded-lg bg-amber-500/10 text-amber-400 border border-amber-500/30">
+                  <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z"/></svg>
+                </span>
+                <h3 class="text-sm font-bold text-white uppercase tracking-wider">Active Heuristics</h3>
+              </div>
+              <p class="text-[11px] text-neutral-400 mt-1">Moved from Sidebar • System Memory from <code class="text-neutral-300">learnings.md</code></p>
+            </div>
+            <span class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">Auto-Injected</span>
+          </div>
+
+          <div class="text-xs text-neutral-300 leading-relaxed bg-neutral-950 p-3 rounded-xl border border-neutral-800">
+            These heuristics were learned from previous compiler runs and are dynamically injected into AI prompts for Stages 2, 4, and 6.
+          </div>
+
+          <!-- HEURISTIC CARDS -->
+          <div class="space-y-2.5 max-h-[580px] overflow-y-auto pr-1">
+
+            <!-- Card 1 -->
+            <div class="p-3 rounded-xl bg-neutral-950 border border-neutral-800 hover:border-neutral-700 transition-colors space-y-1.5">
+              <div class="flex items-center justify-between text-[11px]">
+                <span class="font-mono font-bold text-emerald-400">RHP-SYN-007</span>
+                <span class="px-1.5 py-0.2 rounded bg-neutral-800 text-neutral-300 text-[10px] uppercase font-mono">Syntax</span>
+              </div>
+              <div class="text-xs font-semibold text-white">Prefix-Typed Variable Declarations</div>
+              <p class="text-[11px] text-neutral-400 leading-relaxed">
+                Always emit C/Java-style prefix types (<code class="text-emerald-300 font-mono">string $html = ...;</code>). Never emit TypeScript colon typing (<code class="text-rose-400 font-mono">$html: string</code>).
+              </p>
+            </div>
+
+            <!-- Card 2 -->
+            <div class="p-3 rounded-xl bg-neutral-950 border border-neutral-800 hover:border-neutral-700 transition-colors space-y-1.5">
+              <div class="flex items-center justify-between text-[11px]">
+                <span class="font-mono font-bold text-emerald-400">RHP-TYP-003</span>
+                <span class="px-1.5 py-0.2 rounded bg-neutral-800 text-neutral-300 text-[10px] uppercase font-mono">Type System</span>
+              </div>
+              <div class="text-xs font-semibold text-white">Array Polymorphism Disambiguation</div>
+              <p class="text-[11px] text-neutral-400 leading-relaxed">
+                Sequential arrays become <code class="text-emerald-300 font-mono">list&lt;T&gt;</code> or <code class="text-emerald-300 font-mono">T[]</code>. Associative string-keyed maps become <code class="text-emerald-300 font-mono">dict&lt;string, T&gt;</code>. Never leave heterogeneous PHP arrays untyped.
+              </p>
+            </div>
+
+            <!-- Card 3 -->
+            <div class="p-3 rounded-xl bg-neutral-950 border border-neutral-800 hover:border-neutral-700 transition-colors space-y-1.5">
+              <div class="flex items-center justify-between text-[11px]">
+                <span class="font-mono font-bold text-amber-400">RHP-MEM-002</span>
+                <span class="px-1.5 py-0.2 rounded bg-neutral-800 text-neutral-300 text-[10px] uppercase font-mono">Pipeline</span>
+              </div>
+              <div class="text-xs font-semibold text-white">Whole-Project Deterministic First</div>
+              <p class="text-[11px] text-neutral-400 leading-relaxed">
+                Never call AI on clean files. Only files with exit code &gt; 0 or diagnostics in <code class="text-neutral-300 font-mono">rhp migrate</code>, <code class="text-neutral-300 font-mono">rhp lint</code>, or <code class="text-neutral-300 font-mono">rhp build</code> receive LLM attention.
+              </p>
+            </div>
+
+            <!-- Card 4 -->
+            <div class="p-3 rounded-xl bg-neutral-950 border border-neutral-800 hover:border-neutral-700 transition-colors space-y-1.5">
+              <div class="flex items-center justify-between text-[11px]">
+                <span class="font-mono font-bold text-sky-400">RHP-UNSUP-001</span>
+                <span class="px-1.5 py-0.2 rounded bg-neutral-800 text-neutral-300 text-[10px] uppercase font-mono">Unsupported</span>
+              </div>
+              <div class="text-xs font-semibold text-white">No Runtime Reflection or Eval</div>
+              <p class="text-[11px] text-neutral-400 leading-relaxed">
+                Replace <code class="text-rose-400 font-mono">ReflectionClass</code> and <code class="text-rose-400 font-mono">eval()</code> with constructor dependency injection or typed static registries.
+              </p>
+            </div>
+          </div>
+
+          <div class="pt-2 border-t border-neutral-800 flex items-center justify-between">
+            <span class="text-[11px] text-neutral-400">4 active rules loaded</span>
+            <button class="px-2.5 py-1 rounded bg-neutral-800 hover:bg-neutral-700 text-neutral-200 text-xs font-medium transition-colors">
+              View All in rules.yaml &rarr;
+            </button>
+          </div>
+        </div>
+      </div>
+
+    </div>
+
+  </main>
+
+  <script>
+    // State machine simulation for 6 steps
+    const stepData = {
+      1: {
+        badge: "STEP 1 OF 6",
+        title: "1. Deterministic 'rhp migrate' (Whole Project)",
+        desc: "Native CLI command executes across all files to strip <?php tags, fix strict equality ===, remove strict_types, and rewrite superglobals.",
+        cmd: "rhp migrate . --php-version=8.2 --format=json",
+        exit: "0 (Scanned 28 files, 2 files flagged warnings)",
+        errorCount: 2,
+        aiLogCount: 0,
+      },
+      2: {
+        badge: "STEP 2 OF 6",
+        title: "2. AI Migrate Healing & Root-Cause Diagnosis",
+        desc: "AI inspects only files that produced errors/warnings during 'rhp migrate', diagnoses why the command failed on that use case, and heals the code.",
+        cmd: "ai_runner.migrate_unit(reason='why migrate failed')",
+        exit: "2 units healed successfully",
+        errorCount: 0,
+        aiLogCount: 2,
+      },
+      3: {
+        badge: "STEP 3 OF 6",
+        title: "3. Whole-Project Linting ('rhp lint')",
+        desc: "Executes native linter across all project files to enforce casing, strict types, and RHP code style.",
+        cmd: "rhp lint . --format=json --fix",
+        exit: "1 (Diagnostics found in 2 files)",
+        errorCount: 5,
+        aiLogCount: 2,
+      },
+      4: {
+        badge: "STEP 4 OF 6",
+        title: "4. AI Lint Healing & Strict Typing Resolution",
+        desc: "AI resolves lint issues for flagged files and explains why the migration command did not produce lint-clean code for that use case.",
+        cmd: "ai_runner.resolve_lint(diagnostics=lint_rep)",
+        exit: "Queued (Waiting for Step 3)",
+        errorCount: 3,
+        aiLogCount: 1,
+      },
+      5: {
+        badge: "STEP 5 OF 6",
+        title: "5. Whole-Project Build ('rhp build')",
+        desc: "Ahead-of-time compiler build passes across the whole project, verifying static types, PSR-4 namespaces, and return contracts.",
+        cmd: "rhp build . --format=json --strict",
+        exit: "Queued",
+        errorCount: 0,
+        aiLogCount: 0,
+      },
+      6: {
+        badge: "STEP 6 OF 6",
+        title: "6. AI Compiler Healing & AOT Contract Verification",
+        desc: "Iterative compiler-guided auto-healing loop (up to max_retries). AI diagnoses why the compiler contract failed and heals until build passes.",
+        cmd: "verify_and_heal(max_retries=3)",
+        exit: "Queued",
+        errorCount: 0,
+        aiLogCount: 0,
+      }
+    };
+
+    let activeStep = 3;
+
+    function selectStep(stepNum) {
+      activeStep = stepNum;
+      const data = stepData[stepNum];
+
+      // Update UI Header
+      document.getElementById("selectedStepBadge").innerText = data.badge;
+      document.getElementById("selectedStepTitle").innerText = data.title;
+      document.getElementById("selectedStepDesc").innerText = data.desc;
+      document.getElementById("cliCommandText").innerText = data.cmd;
+      document.getElementById("cliExitCode").innerText = data.exit;
+      document.getElementById("errorCountTab").innerText = data.errorCount;
+      document.getElementById("aiLogCountTab").innerText = data.aiLogCount;
+
+      // Update card highlighting
+      for (let i = 1; i <= 6; i++) {
+        const card = document.getElementById(`stepCard${i}`);
+        if (i === stepNum) {
+          card.classList.add("border-2", "border-sky-400", "pulse-glow");
+          card.classList.remove("border-neutral-800", "opacity-80");
+        } else {
+          card.classList.remove("border-2", "border-sky-400", "pulse-glow");
+          if (i > stepNum) {
+            card.classList.add("opacity-80");
+          }
+        }
+      }
+    }
+
+    function switchDetailTab(tabName) {
+      const errContent = document.getElementById("tabErrorsContent");
+      const logContent = document.getElementById("tabAILogsContent");
+      const btnErr = document.getElementById("tabBtnErrors");
+      const btnLog = document.getElementById("tabBtnAILogs");
+
+      if (tabName === 'errors') {
+        errContent.classList.remove('hidden');
+        logContent.classList.add('hidden');
+        btnErr.classList.add('bg-neutral-800', 'text-white');
+        btnErr.classList.remove('text-neutral-400');
+        btnLog.classList.remove('bg-neutral-800', 'text-white');
+        btnLog.classList.add('text-neutral-400');
+      } else {
+        logContent.classList.remove('hidden');
+        errContent.classList.add('hidden');
+        btnLog.classList.add('bg-neutral-800', 'text-white');
+        btnLog.classList.remove('text-neutral-400');
+        btnErr.classList.remove('bg-neutral-800', 'text-white');
+        btnErr.classList.add('text-neutral-400');
+      }
+    }
+
+    function toggleFileDetails(id) {
+      const el = document.getElementById(id);
+      if (el.classList.contains('hidden')) {
+        el.classList.remove('hidden');
+      } else {
+        el.classList.add('hidden');
+      }
+    }
+
+    function simulateRun() {
+      const btn = document.getElementById("runBtn");
+      btn.innerHTML = `<svg class="w-3.5 h-3.5 animate-spin text-white" viewBox="0 0 24 24" fill="none"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"></path></svg> <span>Running Pipeline...</span>`;
+      let step = 1;
+      const interval = setInterval(() => {
+        selectStep(step);
+        document.getElementById("pipelineStatusText").innerText = `Step ${step} of 6`;
+        const pct = Math.round((step / 6) * 100);
+        document.getElementById("progressPercent").innerText = `${pct}%`;
+        document.getElementById("progressCircle").style.strokeDashoffset = 125.6 - (125.6 * (pct / 100));
+
+        step++;
+        if (step > 6) {
+          clearInterval(interval);
+          btn.innerHTML = `<svg class="w-3.5 h-3.5 text-emerald-300" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg> <span>Pipeline Complete!</span>`;
+        }
+      }, 1200);
+    }
+
+    function resetDemo() {
+      selectStep(3);
+      document.getElementById("pipelineStatusText").innerText = "Step 3 of 6";
+      document.getElementById("progressPercent").innerText = "50%";
+      document.getElementById("progressCircle").style.strokeDashoffset = "62.8";
+      const btn = document.getElementById("runBtn");
+      btn.innerHTML = `<svg class="w-3.5 h-3.5 fill-current" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg> <span>Run 6-Step Pipeline</span>`;
+    }
+  </script>
+</body>
+</html>

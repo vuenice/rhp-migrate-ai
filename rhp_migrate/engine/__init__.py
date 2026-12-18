@@ -30,6 +30,8 @@ from rhp_migrate.engine.rhp_cli import (
     run_check,
     run_lint,
     run_migrate,
+    stream_lint,
+    stream_migrate,
 )
 from rhp_migrate.engine.fallback_rules import (
     FallbackTransformResult,
@@ -74,6 +76,8 @@ __all__ = [
     "run_check",
     "run_lint",
     "run_migrate",
+    "stream_lint",
+    "stream_migrate",
     # fallback_rules
     "FallbackTransformResult",
     "TextEdit",

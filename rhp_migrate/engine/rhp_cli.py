@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
-from typing import Any, Optional, Sequence, Union
+from typing import Any, AsyncIterator, Optional, Sequence, Union
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 RHP_BIN_ENV_VAR = "RHP_BIN_PATH"
 
@@ -279,9 +280,9 @@ class BuildReport(CheckReport):
 # ---------------------------------------------------------------------------
 
 class LintDiagnostic(BaseModel):
-    """Diagnostic item produced by `rhp lint --format=json`."""
+    """Diagnostic item produced by `rhp lint --format=json` or `--format=ndjson`."""
 
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
 
     file: str = Field("", description="Target file path")
     line: int = Field(1, description="Line number")
@@ -291,6 +292,21 @@ class LintDiagnostic(BaseModel):
     severity: str = Field("warning", description="Severity (warning/error/info)")
     auto_fixable: bool = Field(False, description="True if lint rule can be auto-fixed")
     fix_diff: Optional[str] = Field(None, description="Suggested auto-fix patch if available")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_rhp_lint_fields(cls, data: Any) -> Any:
+        """Map native `rhp lint` fields (`code`, `level`, `col`) to `LintDiagnostic`."""
+        if not isinstance(data, dict):
+            return data
+        out = dict(data)
+        if not out.get("rule_id") and out.get("code"):
+            out["rule_id"] = out["code"]
+        if not out.get("severity") and out.get("level"):
+            out["severity"] = out["level"]
+        if "column" not in out and "col" in out:
+            out["column"] = out["col"]
+        return out
 
 
 class LintReport(BaseModel):
@@ -303,6 +319,7 @@ class LintReport(BaseModel):
     errors: int = Field(0, description="Total lint errors")
     warnings: int = Field(0, description="Total lint warnings")
     diagnostics: list[LintDiagnostic] = Field(default_factory=list, description="Parsed lint diagnostics")
+    raw_output: Optional[str] = Field(None, description="Raw stdout/stderr from rhp lint")
 
     @property
     def has_errors(self) -> bool:
@@ -481,6 +498,56 @@ format = "pretty"
     return target
 
 
+def _build_migrate_cmd(
+    path: Union[str, Path],
+    *,
+    dry_run: bool = False,
+    php_version: int = 7,
+    bin_path: Optional[Union[str, Path]] = None,
+    file_path: Optional[Union[str, Path]] = None,
+    project_root: Optional[Union[str, Path]] = None,
+    require_manifest: bool = False,
+    stream: bool = False,
+) -> list[str]:
+    """Construct the `rhp migrate` CLI argument vector."""
+    rhp_bin = get_rhp_binary(bin_path)
+
+    is_single_file = False
+    target_file: Optional[Path] = None
+
+    if file_path is not None:
+        is_single_file = True
+        target_file = Path(file_path)
+    else:
+        p = Path(path)
+        if p.is_file() or str(path).lower().endswith((".php", ".phtml", ".rhp")):
+            is_single_file = True
+            target_file = p
+
+    cmd: list[str] = [str(rhp_bin), "migrate"]
+
+    if is_single_file and target_file is not None:
+        root = Path(project_root) if project_root else find_project_root(target_file)
+        if require_manifest and not has_rhp_manifest(root):
+            raise RhpManifestNotFoundError(
+                f"'rhp.toml' manifest not found at project root '{root}'. "
+                f"Single-file migration ('rhp migrate --file=...') requires 'rhp.toml' "
+                f"at the project root to resolve namespaces and typing contracts. "
+                f"Please run 'rhp init' or create 'rhp.toml' first."
+            )
+        cmd.append(f"--file={target_file}")
+    else:
+        target_dir = Path(path)
+        cmd.append(str(target_dir))
+
+    cmd.append("--stream" if stream else "--format=json")
+    cmd.append(f"--php-version={php_version}")
+    if dry_run:
+        cmd.append("--dry-run")
+
+    return cmd
+
+
 def run_migrate(
     path: Union[str, Path],
     dry_run: bool = False,
@@ -516,43 +583,16 @@ def run_migrate(
         RhpManifestNotFoundError: If rhp.toml is missing when migrating a single file and require_manifest=True.
         RhpExecutionError: If rhp returns a non-zero exit code and produces no valid report.
     """
-    rhp_bin = get_rhp_binary(bin_path)
-
-    # Determine if single-file mode
-    is_single_file = False
-    target_file: Optional[Path] = None
-
-    if file_path is not None:
-        is_single_file = True
-        target_file = Path(file_path)
-    else:
-        p = Path(path)
-        if p.is_file() or str(path).lower().endswith((".php", ".phtml", ".rhp")):
-            is_single_file = True
-            target_file = p
-
-    cmd: list[str] = [str(rhp_bin), "migrate"]
-
-    if is_single_file and target_file is not None:
-        root = Path(project_root) if project_root else find_project_root(target_file)
-        if require_manifest and not has_rhp_manifest(root):
-            raise RhpManifestNotFoundError(
-                f"'rhp.toml' manifest not found at project root '{root}'. "
-                f"Single-file migration ('rhp migrate --file=...') requires 'rhp.toml' "
-                f"at the project root to resolve namespaces and typing contracts. "
-                f"Please run 'rhp init' or create 'rhp.toml' first."
-            )
-        cmd.append(f"--file={target_file}")
-    else:
-        target_dir = Path(path)
-        cmd.append(str(target_dir))
-
-    cmd.extend([
-        "--format=json",
-        f"--php-version={php_version}",
-    ])
-    if dry_run:
-        cmd.append("--dry-run")
+    cmd = _build_migrate_cmd(
+        path,
+        dry_run=dry_run,
+        php_version=php_version,
+        bin_path=bin_path,
+        file_path=file_path,
+        project_root=project_root,
+        require_manifest=require_manifest,
+        stream=False,
+    )
 
     proc = subprocess.run(
         cmd,
@@ -838,21 +878,28 @@ def run_lint(
         )
 
     diagnostics: list[LintDiagnostic] = []
-    errors = 0
-    warnings = 0
-    status = "ok"
+    raw_output = stdout or proc.stderr.strip() or None
 
     if stdout:
         try:
             data = json.loads(stdout)
             if isinstance(data, dict):
                 if "diagnostics" in data:
-                    return LintReport.model_validate(data)
-                diag = LintDiagnostic.model_validate(data)
-                diagnostics.append(diag)
+                    report = LintReport.model_validate(data)
+                    report.raw_output = raw_output
+                    return report
+                for alt_key in ("issues", "results", "warnings", "errors"):
+                    if isinstance(data.get(alt_key), list):
+                        for item in data[alt_key]:
+                            if isinstance(item, dict) and _looks_like_lint_diag(item):
+                                diagnostics.append(LintDiagnostic.model_validate(item))
+                        break
+                else:
+                    if _looks_like_lint_diag(data):
+                        diagnostics.append(LintDiagnostic.model_validate(data))
             elif isinstance(data, list):
                 for item in data:
-                    if isinstance(item, dict):
+                    if isinstance(item, dict) and _looks_like_lint_diag(item):
                         diagnostics.append(LintDiagnostic.model_validate(item))
         except json.JSONDecodeError:
             for line in stdout.splitlines():
@@ -861,23 +908,333 @@ def run_lint(
                     continue
                 try:
                     item = json.loads(line_str)
-                    if isinstance(item, dict):
+                    if isinstance(item, dict) and _looks_like_lint_diag(item):
                         diagnostics.append(LintDiagnostic.model_validate(item))
                 except json.JSONDecodeError:
                     continue
 
+    if proc.returncode != 0 and not diagnostics:
+        fallback_msg = (proc.stderr.strip() or stdout or f"rhp lint exited with code {proc.returncode}")[:500]
+        diagnostics.append(
+            LintDiagnostic(
+                file="",
+                line=1,
+                column=1,
+                rule_id="RHP-LINT",
+                message=fallback_msg,
+                severity="warning" if proc.returncode == 1 else "error",
+            )
+        )
+
+    return _build_lint_report(str(target), diagnostics, raw_output=raw_output)
+
+
+def _looks_like_lint_diag(d: dict[str, Any]) -> bool:
+    """Return True if a parsed JSON object represents a lint diagnostic rather than a lifecycle event."""
+    if d.get("level") == "summary":
+        return False
+    if "event" in d:
+        return d.get("event") == "diagnostic" or any(
+            k in d for k in ("message", "code", "rule_id")
+        )
+    return any(k in d for k in ("message", "file", "rule_id", "code"))
+
+
+def _build_lint_report(
+    target_path: str,
+    diagnostics: list[LintDiagnostic],
+    raw_output: Optional[str] = None,
+) -> LintReport:
+    """Aggregate a list of `LintDiagnostic` items into a `LintReport`."""
     errors = sum(1 for d in diagnostics if d.severity in ("error", "fatal"))
     warnings = sum(1 for d in diagnostics if d.severity == "warning")
-    if errors > 0:
-        status = "error"
-
     return LintReport(
-        target_path=str(target),
-        status=status,
+        target_path=target_path,
+        status="error" if errors > 0 else "ok",
         errors=errors,
         warnings=warnings,
         diagnostics=diagnostics,
+        raw_output=raw_output,
     )
+
+
+async def _terminate_process(proc: asyncio.subprocess.Process) -> None:
+    """Gracefully terminate a subprocess, escalating to SIGKILL if needed."""
+    if proc.returncode is not None:
+        return
+    try:
+        proc.terminate()
+        await asyncio.wait_for(proc.wait(), timeout=2.0)
+    except (asyncio.TimeoutError, ProcessLookupError):
+        try:
+            proc.kill()
+            await proc.wait()
+        except ProcessLookupError:
+            pass
+
+
+async def _stream_ndjson_subprocess(
+    cmd: Sequence[str],
+    *,
+    cwd: Optional[Union[str, Path]] = None,
+    cancel_event: Optional[asyncio.Event] = None,
+) -> AsyncIterator[dict[str, Any]]:
+    """Spawn a CLI subprocess via `asyncio.create_subprocess_exec` and yield parsed NDJSON/log events."""
+    proc = await asyncio.create_subprocess_exec(
+        *cmd,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        cwd=str(cwd) if cwd else None,
+    )
+
+    stderr_task: Optional[asyncio.Task[bytes]] = (
+        asyncio.create_task(proc.stderr.read()) if proc.stderr else None
+    )
+
+    try:
+        while proc.stdout is not None:
+            if cancel_event is not None and cancel_event.is_set():
+                await _terminate_process(proc)
+                yield {"type": "cancelled"}
+                return
+
+            read_task = asyncio.create_task(proc.stdout.readline())
+            if cancel_event is not None:
+                cancel_task = asyncio.create_task(cancel_event.wait())
+                done, pending = await asyncio.wait(
+                    {read_task, cancel_task},
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                for p in pending:
+                    p.cancel()
+                    try:
+                        await p
+                    except asyncio.CancelledError:
+                        pass
+
+                if cancel_task in done and cancel_event.is_set():
+                    await _terminate_process(proc)
+                    yield {"type": "cancelled"}
+                    return
+                raw_line = read_task.result()
+            else:
+                raw_line = await read_task
+
+            if not raw_line:
+                break
+
+            line = raw_line.decode("utf-8", errors="replace").strip()
+            if not line:
+                continue
+
+            try:
+                parsed = json.loads(line)
+                if isinstance(parsed, dict):
+                    yield {"type": "event", "data": parsed, "raw": line}
+                    continue
+            except json.JSONDecodeError:
+                pass
+
+            yield {"type": "log", "line": line}
+
+        returncode = await proc.wait()
+        stderr_bytes = await stderr_task if stderr_task is not None else b""
+        stderr_text = stderr_bytes.decode("utf-8", errors="replace").strip()
+        yield {"type": "exit", "returncode": returncode, "stderr": stderr_text}
+    finally:
+        if stderr_task is not None and not stderr_task.done():
+            stderr_task.cancel()
+            try:
+                await stderr_task
+            except (asyncio.CancelledError, Exception):
+                pass
+        await _terminate_process(proc)
+
+
+async def stream_lint(
+    path: Union[str, Path],
+    *,
+    bin_path: Optional[Union[str, Path]] = None,
+    fix: bool = False,
+    cancel_event: Optional[asyncio.Event] = None,
+) -> AsyncIterator[dict[str, Any]]:
+    """Execute `rhp lint <path> --format=ndjson` asynchronously and yield live events."""
+    rhp_bin = get_rhp_binary(bin_path)
+    target = Path(path)
+
+    cmd = [
+        str(rhp_bin),
+        "lint",
+        str(target),
+        "--format=ndjson",
+    ]
+    if fix:
+        cmd.append("--fix")
+
+    diagnostics: list[LintDiagnostic] = []
+    raw_lines: list[str] = []
+    summary_meta: dict[str, Any] = {}
+
+    async for item in _stream_ndjson_subprocess(cmd, cancel_event=cancel_event):
+        kind = item["type"]
+        if kind == "event":
+            data = item["data"]
+            raw_lines.append(item["raw"])
+            if _looks_like_lint_diag(data):
+                diag = LintDiagnostic.model_validate(data)
+                diagnostics.append(diag)
+                yield {
+                    "type": "diagnostic",
+                    "diagnostic": diag.model_dump(),
+                    "raw": data,
+                }
+            else:
+                if data.get("event") == "complete" or "summary" in data:
+                    summary_meta.update(data)
+                yield {
+                    "type": "progress",
+                    "event": data.get("event") or data.get("phase") or "status",
+                    "data": data,
+                }
+        elif kind == "log":
+            raw_lines.append(item["line"])
+            yield item
+        elif kind == "cancelled":
+            yield item
+            return
+        elif kind == "exit":
+            rc = item["returncode"]
+            stderr_text = item["stderr"]
+            raw_output = "\n".join(raw_lines) or stderr_text or None
+            if rc >= 2 and not raw_lines:
+                yield {
+                    "type": "error",
+                    "message": f"rhp lint internal error (exit code {rc}): {stderr_text}",
+                    "returncode": rc,
+                    "stderr": stderr_text,
+                }
+                return
+
+            if rc != 0 and not diagnostics:
+                fallback_msg = (
+                    stderr_text or "\n".join(raw_lines) or f"rhp lint exited with code {rc}"
+                )[:500]
+                fallback_diag = LintDiagnostic(
+                    file="",
+                    line=1,
+                    column=1,
+                    rule_id="RHP-LINT",
+                    message=fallback_msg,
+                    severity="warning" if rc == 1 else "error",
+                )
+                diagnostics.append(fallback_diag)
+                yield {
+                    "type": "diagnostic",
+                    "diagnostic": fallback_diag.model_dump(),
+                    "raw": {"fallback": True},
+                }
+
+            report = _build_lint_report(str(target), diagnostics, raw_output=raw_output)
+            yield {
+                "type": "done",
+                "report": report.model_dump(),
+                "returncode": rc,
+                "stderr": stderr_text,
+                "summary": summary_meta,
+            }
+
+
+async def stream_migrate(
+    path: Union[str, Path],
+    *,
+    dry_run: bool = False,
+    php_version: int = 7,
+    bin_path: Optional[Union[str, Path]] = None,
+    file_path: Optional[Union[str, Path]] = None,
+    project_root: Optional[Union[str, Path]] = None,
+    require_manifest: bool = False,
+    cancel_event: Optional[asyncio.Event] = None,
+) -> AsyncIterator[dict[str, Any]]:
+    """Execute `rhp migrate <path> --stream` asynchronously and yield live events."""
+    cmd = _build_migrate_cmd(
+        path,
+        dry_run=dry_run,
+        php_version=php_version,
+        bin_path=bin_path,
+        file_path=file_path,
+        project_root=project_root,
+        require_manifest=require_manifest,
+        stream=True,
+    )
+
+    file_results: list[MigrateFileResult] = []
+    raw_lines: list[str] = []
+    files_scanned = 0
+    files_modified = 0
+    files_skipped = 0
+
+    async for item in _stream_ndjson_subprocess(cmd, cancel_event=cancel_event):
+        kind = item["type"]
+        if kind == "event":
+            data = item["data"]
+            raw_lines.append(item["raw"])
+            event_name = data.get("event")
+
+            if "file_path" in data and ("errors" in data or "warnings" in data or "modified" in data):
+                res = MigrateFileResult.model_validate(data)
+                file_results.append(res)
+                files_scanned += 1
+                if res.modified:
+                    files_modified += 1
+                yield {"type": "file", "result": res.model_dump(), "raw": data}
+            elif event_name in ("file_complete", "file_migrated") and "file" in data:
+                files_scanned += 1
+                if data.get("status") == "migrated" or data.get("modified"):
+                    files_modified += 1
+                yield {"type": "progress", "event": event_name, "data": data}
+            else:
+                if "files_scanned" in data:
+                    files_scanned = int(data["files_scanned"])
+                if "files_modified" in data:
+                    files_modified = int(data["files_modified"])
+                if "files_skipped" in data:
+                    files_skipped = int(data["files_skipped"])
+                yield {
+                    "type": "progress",
+                    "event": event_name or data.get("phase") or "status",
+                    "data": data,
+                }
+        elif kind == "log":
+            raw_lines.append(item["line"])
+            yield item
+        elif kind == "cancelled":
+            yield item
+            return
+        elif kind == "exit":
+            rc = item["returncode"]
+            stderr_text = item["stderr"]
+            if rc != 0 and not raw_lines:
+                yield {
+                    "type": "error",
+                    "message": f"rhp migrate failed with exit code {rc}: {stderr_text}",
+                    "returncode": rc,
+                    "stderr": stderr_text,
+                }
+                return
+
+            report = MigrateReport(
+                files_scanned=files_scanned or len(file_results),
+                files_modified=files_modified,
+                files_skipped=files_skipped,
+                results=file_results,
+            )
+            yield {
+                "type": "done",
+                "report": report.model_dump(),
+                "returncode": rc,
+                "stderr": stderr_text,
+            }
+
 
 
 def run_script(

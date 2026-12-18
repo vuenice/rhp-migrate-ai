@@ -8,13 +8,15 @@ from pathlib import Path
 import re
 import time
 import traceback
-from typing import Any, AsyncGenerator, Optional
+from typing import Any, AsyncGenerator, Literal, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, status
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
 
 from rhp_migrate.ai.client import LLMRunner
 from rhp_migrate.ai.critic import MigrationCritic
+from rhp_migrate.ai.toon import format_errors_toon
 from rhp_migrate.analyzer.parser import PHPParser
 from rhp_migrate.analyzer.readiness import ReadinessAnalyzer
 from rhp_migrate.engine.fallback_rules import apply_fallback_rules
@@ -455,10 +457,23 @@ async def migrate_stream_endpoint(
                     try:
                         failing_line = audit_record.errors[0].line
                         unit = find_code_unit(current_content, failing_line, file_path=file_path)
+                        toon_errors = format_errors_toon(
+                            [
+                                {
+                                    "file_path": str(file_path),
+                                    "error_code": getattr(e, "code", None) or "RHP-ERR",
+                                    "error_msg": f"line {e.line}:{e.column}: {e.message}",
+                                }
+                                for e in audit_record.errors
+                            ],
+                            passed_files=[],
+                            error_key="compiler_errors",
+                            docs_hint_code=getattr(audit_record.errors[0], "code", None) or "RHP-ERR",
+                        )
                         heal_resp = llm_runner.migrate_unit(
                             unit_identifier=unit.identifier,
                             code=unit.code,
-                            compiler_errors=compiler_errors,
+                            compiler_errors=toon_errors,
                             extra_instructions=req.user_instruction,
                         )
                         healed = clean_code_fence(heal_resp.result.transformed_code)
@@ -634,7 +649,7 @@ def _discover_php_files(ws_dir: Path) -> list[Path]:
             continue
         if any(part in excluded for part in p.parts):
             continue
-        if p.suffix in (".php", ".phtml") or p.name.endswith(".blade.php"):
+        if p.suffix in (".php", ".phtml", ".rhp") or p.name.endswith(".blade.php"):
             results.append(p)
     return results
 
@@ -689,6 +704,14 @@ async def migrate_workspace_project_stream(
             orig_dir.mkdir(parents=True, exist_ok=True)
             for f in php_files:
                 rel = f.relative_to(ws_dir).as_posix()
+                if f.suffix == ".rhp":
+                    php_candidates = (
+                        [rel[: -len(".blade.rhp")] + ".blade.php", rel[: -len(".rhp")] + ".php"]
+                        if rel.endswith(".blade.rhp")
+                        else [rel[: -len(".rhp")] + ".php"]
+                    )
+                    if any((orig_dir / cand).exists() for cand in php_candidates):
+                        continue
                 orig_target = orig_dir / rel
                 if not orig_target.exists():
                     orig_target.parent.mkdir(parents=True, exist_ok=True)
@@ -720,6 +743,7 @@ async def migrate_workspace_project_stream(
             subtitle: str,
             stage_key: str,
             failing_reports: list[dict[str, Any]],
+            upstream_failed: bool = False,
         ) -> AsyncGenerator[str, None]:
             nonlocal total_ai_calls
             yield _emit_step({
@@ -742,6 +766,28 @@ async def migrate_workspace_project_stream(
             })
 
             t0 = time.perf_counter()
+            if upstream_failed and not failing_reports:
+                dur = f"{time.perf_counter() - t0:.2f}s"
+                yield _emit_step({
+                    "stepNumber": step_num,
+                    "stageLabel": stage_label,
+                    "title": title,
+                    "subtitle": subtitle,
+                    "isAi": True,
+                    "status": "skipped",
+                    "statusText": "Not Run",
+                    "command": f"rhp-migrate-ai heal --stage={stage_key} --files=failing",
+                    "exitCodeText": "Skipped (upstream failed)",
+                    "exitCodeOk": False,
+                    "duration": dur,
+                    "description": f"Skipped AI healing because the {stage_key} step failed to complete.",
+                    "totalFiles": 0,
+                    "flaggedFilesCount": 0,
+                    "files": [],
+                    "aiLogs": [],
+                })
+                return
+
             if not failing_reports:
                 dur = f"{time.perf_counter() - t0:.2f}s"
                 yield _emit_step({
@@ -787,14 +833,47 @@ async def migrate_workspace_project_stream(
                 return
 
             ai_logs: list[dict[str, Any]] = []
+            skipped_unscoped = 0
+            failing_rel_set = {rep.get("filePath") for rep in failing_reports if rep.get("filePath")}
+            all_rel_files = sorted(
+                _resolve_migrated_path(f).relative_to(ws_dir).as_posix()
+                for f in php_files
+                if _resolve_migrated_path(f).is_file()
+            )
+            passed_files = [p for p in all_rel_files if p not in failing_rel_set]
+            error_key = {
+                "lint": "lint_errors",
+                "migrate": "migrate_errors",
+                "build": "compiler_errors",
+            }.get(stage_key, "lint_errors")
+
             for rep in failing_reports:
-                rel_file = rep["filePath"]
+                rel_file = rep.get("filePath") or ""
+                if not rel_file:
+                    skipped_unscoped += 1
+                    continue
                 f_path = ws_dir / rel_file
                 if not f_path.is_file():
+                    skipped_unscoped += 1
                     continue
                 src = f_path.read_text(encoding="utf-8", errors="replace")
-                err_msgs = [f"line {d['line']}:{d['column']}: {d['message']}" for d in rep["diagnostics"]]
-                first_line = rep["diagnostics"][0]["line"] if rep["diagnostics"] else 1
+                diagnostics = rep.get("diagnostics", [])
+                err_msgs = [f"line {d['line']}:{d['column']}: {d['message']}" for d in diagnostics]
+                error_rows = [
+                    {
+                        "file_path": rel_file,
+                        "error_code": d.get("code") or f"RHP-{stage_key}-001",
+                        "error_msg": f"line {d.get('line', 1)}:{d.get('column', 0)}: {d.get('message', '')}".strip(),
+                    }
+                    for d in diagnostics
+                ]
+                toon_errors = format_errors_toon(
+                    error_rows,
+                    passed_files=passed_files,
+                    error_key=error_key,
+                    docs_hint_code=error_rows[0]["error_code"] if error_rows else "RHP-lint-001",
+                )
+                first_line = diagnostics[0]["line"] if diagnostics else 1
                 unit = find_code_unit(src, first_line, file_path=f_path)
                 rules = selector.select_rules(unit.code)
                 heur_names = ", ".join(r.id for r in rules[:3]) or "System Heuristics"
@@ -807,7 +886,7 @@ async def migrate_workspace_project_stream(
                         unit_identifier=unit.identifier,
                         code=unit.code,
                         rules=rules,
-                        compiler_errors=err_msgs,
+                        compiler_errors=toon_errors,
                     )
                     transformed = clean_code_fence(ai_resp.result.transformed_code)
                     if transformed and transformed != unit.code and not dry_run:
@@ -851,19 +930,31 @@ async def migrate_workspace_project_stream(
                     })
 
             dur = f"{time.perf_counter() - t0:.2f}s"
+            has_unhealed_skips = skipped_unscoped > 0 and len(ai_logs) == 0
+            status_text = (
+                f"{len(ai_logs)} healed · {skipped_unscoped} skipped"
+                if skipped_unscoped > 0
+                else f"{len(ai_logs)} healed"
+            )
+            desc = (
+                f"AI healing skipped {skipped_unscoped} diagnostic(s) because no target file path was reported by {stage_key}."
+                if has_unhealed_skips
+                else f"AI diagnosed and healed {len(ai_logs)} failing unit(s) from {stage_key}."
+                + (f" ({skipped_unscoped} unscoped diagnostic(s) skipped.)" if skipped_unscoped > 0 else "")
+            )
             yield _emit_step({
                 "stepNumber": step_num,
                 "stageLabel": stage_label,
                 "title": title,
                 "subtitle": subtitle,
                 "isAi": True,
-                "status": "healed",
-                "statusText": f"{len(ai_logs)} healed",
+                "status": "issues" if has_unhealed_skips else "healed",
+                "statusText": status_text,
                 "command": f"rhp-migrate-ai heal --stage={stage_key} --files=failing",
-                "exitCodeText": "0 (Healed)",
-                "exitCodeOk": True,
+                "exitCodeText": f"0 ({skipped_unscoped} unscoped)" if has_unhealed_skips else "0 (Healed)",
+                "exitCodeOk": not has_unhealed_skips,
                 "duration": dur,
-                "description": f"AI diagnosed and healed {len(ai_logs)} failing unit(s) from {stage_key}.",
+                "description": desc,
                 "totalFiles": len(failing_reports),
                 "flaggedFilesCount": len(failing_reports),
                 "files": [],
@@ -964,17 +1055,18 @@ async def migrate_workspace_project_stream(
                             "diagnostics": diags,
                         })
 
-            step1_has_issues = bool(step1_files) or bool(step1_exec_err)
+            step1_failed = bool(step1_exec_err) and not step1_files
+            step1_has_issues = bool(step1_files) or step1_failed
             yield _emit_step({
                 "stepNumber": 1,
                 "stageLabel": "STAGE 1 · MIGRATE",
                 "title": "1. rhp migrate",
                 "subtitle": "Whole Project",
                 "isAi": False,
-                "status": "issues" if step1_has_issues else "done",
-                "statusText": "Error" if step1_exec_err and not step1_files else (f"{len(step1_files)} flagged" if step1_files else "Clean"),
+                "status": "failed" if step1_failed else ("issues" if step1_files else "done"),
+                "statusText": "Failed" if step1_failed else (f"{len(step1_files)} flagged" if step1_files else "Clean"),
                 "command": "rhp migrate . --format=json",
-                "exitCodeText": f"1 ({len(step1_files)} files)" if step1_files else ("1 (Error)" if step1_exec_err else "0 (Clean)"),
+                "exitCodeText": f"1 ({len(step1_files)} files)" if step1_files else ("1 (Failed)" if step1_failed else "0 (Clean)"),
                 "exitCodeOk": not step1_has_issues,
                 "duration": d1,
                 "description": "Deterministic AST and regex transformations executed across all project files simultaneously.",
@@ -1026,7 +1118,8 @@ async def migrate_workspace_project_stream(
 
             # STEP 2: AI Migrate Healer
             async for frame in _run_ai_healer(
-                2, "STAGE 1 · AI HEAL", "2. AI Migrate Healer", "Root-Cause Analysis", "migrate", step1_files
+                2, "STAGE 1 · AI HEAL", "2. AI Migrate Healer", "Root-Cause Analysis", "migrate", step1_files,
+                upstream_failed=step1_failed,
             ):
                 yield frame
 
@@ -1070,11 +1163,14 @@ async def migrate_workspace_project_stream(
             d3 = f"{time.perf_counter() - t3:.2f}s"
 
             lint_grouped: dict[str, dict[str, Any]] = {}
+            step3_raw_output: Optional[str] = None
             if lint_rep:
+                step3_raw_output = lint_rep.raw_output[:4000] if lint_rep.raw_output else None
                 step3_logs.append(f"Linted project: {len(lint_rep.diagnostics)} diagnostic(s) reported.")
                 for ld in lint_rep.diagnostics:
-                    rel_p = _rel_workspace_path(ws_dir, ld.file)
-                    flagged_file_paths.add(rel_p)
+                    rel_p = _rel_workspace_path(ws_dir, ld.file) if ld.file else ""
+                    if rel_p:
+                        flagged_file_paths.add(rel_p)
                     grp = lint_grouped.setdefault(rel_p, {
                         "filePath": rel_p,
                         "errorCount": 0,
@@ -1086,16 +1182,21 @@ async def migrate_workspace_project_stream(
                         grp["errorCount"] += 1
                     else:
                         grp["warningCount"] += 1
+                    msg = ld.message.strip() if ld.message else ""
+                    if not msg and step3_raw_output:
+                        msg = step3_raw_output[:300]
                     grp["diagnostics"].append({
                         "code": ld.rule_id or "RHP-LINT",
                         "line": ld.line,
                         "column": ld.column,
                         "severity": sev,
-                        "message": ld.message,
+                        "message": msg,
                     })
-                    step3_logs.append(f"  [{sev.upper()}] {rel_p}:{ld.line}:{ld.column} ({ld.rule_id or 'RHP-LINT'}) {ld.message}")
+                    loc = f"{rel_p}:{ld.line}:{ld.column}" if rel_p else f"project:{ld.line}:{ld.column}"
+                    step3_logs.append(f"  [{sev.upper()}] {loc} ({ld.rule_id or 'RHP-LINT'}) {msg}".rstrip())
             step3_files = list(lint_grouped.values())
-            step3_has_issues = bool(step3_files) or bool(step3_exec_err)
+            step3_failed = bool(step3_exec_err) and not step3_files
+            step3_has_issues = bool(step3_files) or step3_failed
 
             yield _emit_step({
                 "stepNumber": 3,
@@ -1103,10 +1204,10 @@ async def migrate_workspace_project_stream(
                 "title": "3. rhp lint",
                 "subtitle": "Whole Project (--fix)",
                 "isAi": False,
-                "status": "issues" if step3_has_issues else "done",
-                "statusText": "Error" if step3_exec_err and not step3_files else (f"{len(step3_files)} flagged" if step3_files else "Clean"),
+                "status": "failed" if step3_failed else ("issues" if step3_files else "done"),
+                "statusText": "Failed" if step3_failed else (f"{len(step3_files)} flagged" if step3_files else "Clean"),
                 "command": "rhp lint . --format=json --fix",
-                "exitCodeText": f"1 ({len(step3_files)} files)" if step3_files else ("1 (Error)" if step3_exec_err else "0 (Clean)"),
+                "exitCodeText": f"1 ({len(step3_files)} files)" if step3_files else ("1 (Failed)" if step3_failed else "0 (Clean)"),
                 "exitCodeOk": not step3_has_issues,
                 "duration": d3,
                 "description": "Executes native linter across all project files to enforce casing, strict types, and RHP code style.",
@@ -1114,11 +1215,13 @@ async def migrate_workspace_project_stream(
                 "flaggedFilesCount": len(step3_files),
                 "files": step3_files,
                 "logs": step3_logs,
+                "rawOutput": step3_raw_output,
             })
 
             # STEP 4: AI Lint Healer
             async for frame in _run_ai_healer(
-                4, "STAGE 2 · AI HEAL", "4. AI Lint Healer", "Strict Types & Casing", "lint", step3_files
+                4, "STAGE 2 · AI HEAL", "4. AI Lint Healer", "Strict Types & Casing", "lint", step3_files,
+                upstream_failed=step3_failed,
             ):
                 yield frame
 
@@ -1187,7 +1290,8 @@ async def migrate_workspace_project_stream(
                     })
                     step5_logs.append(f"  [{sev.upper()}] {rel_p}:{bd.line}:{bd.column} ({bd.code or 'RHP-BUILD'}) {bd.message}")
             step5_files = list(build_grouped.values())
-            step5_has_issues = bool(step5_files) or bool(step5_exec_err)
+            step5_failed = bool(step5_exec_err) and not step5_files
+            step5_has_issues = bool(step5_files) or step5_failed
 
             yield _emit_step({
                 "stepNumber": 5,
@@ -1195,10 +1299,10 @@ async def migrate_workspace_project_stream(
                 "title": "5. rhp build",
                 "subtitle": "AOT Compiler Check",
                 "isAi": False,
-                "status": "issues" if step5_has_issues else "done",
-                "statusText": "Error" if step5_exec_err and not step5_files else (f"{len(step5_files)} flagged" if step5_files else "Clean"),
+                "status": "failed" if step5_failed else ("issues" if step5_files else "done"),
+                "statusText": "Failed" if step5_failed else (f"{len(step5_files)} flagged" if step5_files else "Clean"),
                 "command": "rhp build . --format=json",
-                "exitCodeText": f"1 ({len(step5_files)} files)" if step5_files else ("1 (Error)" if step5_exec_err else "0 (Clean)"),
+                "exitCodeText": f"1 ({len(step5_files)} files)" if step5_files else ("1 (Failed)" if step5_failed else "0 (Clean)"),
                 "exitCodeOk": not step5_has_issues,
                 "duration": d5,
                 "description": "Runs ahead-of-time (AOT) type checking and compilation across all modules.",
@@ -1210,7 +1314,8 @@ async def migrate_workspace_project_stream(
 
             # STEP 6: AI Compiler Healer
             async for frame in _run_ai_healer(
-                6, "STAGE 3 · AI HEAL", "6. AI Compiler Healer", "AOT Type Contracts", "build", step5_files
+                6, "STAGE 3 · AI HEAL", "6. AI Compiler Healer", "AOT Type Contracts", "build", step5_files,
+                upstream_failed=step5_failed,
             ):
                 yield frame
 
@@ -1303,3 +1408,296 @@ async def migrate_workspace_project_stream(
             "X-Accel-Buffering": "no",
         },
     )
+
+
+class ResolveStageRequest(BaseModel):
+    """Request payload for resolving all errors on a Migrate or Lint step with AI."""
+
+    stage: Literal["migrate", "lint"]
+    files: list[dict[str, Any]] = Field(default_factory=list)
+    logs: list[str] = Field(default_factory=list)
+    raw_output: Optional[str] = None
+
+
+@router.post("/workspace/{workspace_id}/migrate/resolve")
+async def resolve_workspace_stage_stream(
+    workspace_id: str,
+    req: ResolveStageRequest,
+    byok: BYOKCredentials = Depends(extract_byok_from_headers),
+) -> StreamingResponse:
+    """Resolve all errors on the Migrate (step 1) or Lint (step 3) stage using AI."""
+    from rhp_migrate.server.workspace import WorkspaceManager, generate_workspace_csv
+
+    mgr = WorkspaceManager()
+    ws_dir = mgr.get_workspace_path(workspace_id)
+    if not ws_dir.exists():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Workspace '{workspace_id}' not found.",
+        )
+
+    stage_cfg = (
+        {
+            "step_num": 2,
+            "stage_label": "STAGE 1 · AI HEAL",
+            "title": "2. AI Migrate Healer",
+            "subtitle": "Root-Cause Analysis",
+            "error_key": "migrate_errors",
+        }
+        if req.stage == "migrate"
+        else {
+            "step_num": 4,
+            "stage_label": "STAGE 2 · AI HEAL",
+            "title": "4. AI Lint Healer",
+            "subtitle": "Strict Types & Casing",
+            "error_key": "lint_errors",
+        }
+    )
+
+    async def event_generator() -> AsyncGenerator[str, None]:
+        state_file = ws_dir / ".migration_state.json"
+        current_state: dict[str, Any] = {}
+        if state_file.is_file():
+            try:
+                current_state = json.loads(state_file.read_text(encoding="utf-8"))
+            except Exception:
+                pass
+        current_state.setdefault("file_statuses", {})
+        current_state.setdefault("migrated_files", {})
+        current_state.setdefault("original_files", {})
+
+        php_files = _discover_php_files(ws_dir)
+        all_rel_files = sorted(
+            _resolve_migrated_path(f).relative_to(ws_dir).as_posix()
+            for f in php_files
+            if _resolve_migrated_path(f).is_file()
+        )
+        selector = RuleSelector()
+        llm_runner: Optional[LLMRunner] = None
+        if byok and byok.api_key and byok.provider:
+            try:
+                llm_runner = create_runner_from_byok(byok, max_retries=2)
+            except Exception:
+                llm_runner = None
+
+        step_num = int(stage_cfg["step_num"])
+        stage_label = str(stage_cfg["stage_label"])
+        title = str(stage_cfg["title"])
+        subtitle = str(stage_cfg["subtitle"])
+        error_key = str(stage_cfg["error_key"])
+
+        failing_reports: list[dict[str, Any]] = list(req.files or [])
+
+        yield format_sse("pipeline_step", {
+            "stepNumber": step_num,
+            "stageLabel": stage_label,
+            "title": title,
+            "subtitle": subtitle,
+            "isAi": True,
+            "status": "running",
+            "statusText": "Running",
+            "command": f"rhp-migrate-ai heal --stage={req.stage} --files=failing",
+            "exitCodeText": "Running...",
+            "exitCodeOk": True,
+            "duration": "...",
+            "description": f"Resolving all {req.stage} errors with AI.",
+            "totalFiles": len(failing_reports),
+            "flaggedFilesCount": len(failing_reports),
+            "files": [],
+            "aiLogs": [],
+        })
+
+        t0 = time.perf_counter()
+        try:
+            if llm_runner is None:
+                dur = f"{time.perf_counter() - t0:.2f}s"
+                yield format_sse("pipeline_step", {
+                    "stepNumber": step_num,
+                    "stageLabel": stage_label,
+                    "title": title,
+                    "subtitle": subtitle,
+                    "isAi": True,
+                    "status": "issues",
+                    "statusText": "Skipped (No AI)",
+                    "command": f"rhp-migrate-ai heal --stage={req.stage} --files=failing",
+                    "exitCodeText": "Skipped (BYOK not configured)",
+                    "exitCodeOk": False,
+                    "duration": dur,
+                    "description": "AI provider key is not configured.",
+                    "totalFiles": len(failing_reports),
+                    "flaggedFilesCount": len(failing_reports),
+                    "files": failing_reports,
+                    "aiLogs": [],
+                })
+                yield format_sse("error", {"message": "AI Provider setup is mandatory. Please configure your provider."})
+                return
+
+            # If no file-level diagnostics were passed (e.g. CLI command failed), try re-collecting or fallback to workspace files
+            if not failing_reports:
+                fallback_msg = (req.raw_output or "\n".join(req.logs or [])).strip()
+                if fallback_msg:
+                    failing_reports = [
+                        {
+                            "filePath": rel,
+                            "errorCount": 1,
+                            "warningCount": 0,
+                            "diagnostics": [
+                                {
+                                    "code": f"RHP-{req.stage}-001",
+                                    "line": 1,
+                                    "column": 0,
+                                    "severity": "error",
+                                    "message": fallback_msg[:500],
+                                }
+                            ],
+                        }
+                        for rel in all_rel_files
+                    ]
+
+            failing_rel_set = {rep.get("filePath") for rep in failing_reports if rep.get("filePath")}
+            passed_files = [p for p in all_rel_files if p not in failing_rel_set]
+
+            ai_logs: list[dict[str, Any]] = []
+            healed_files: list[str] = []
+            skipped_unscoped = 0
+            total_ai_calls = 0
+
+            for rep in failing_reports:
+                rel_file = rep.get("filePath") or ""
+                if not rel_file:
+                    skipped_unscoped += 1
+                    continue
+                f_path = ws_dir / rel_file
+                if not f_path.is_file():
+                    skipped_unscoped += 1
+                    continue
+
+                src = f_path.read_text(encoding="utf-8", errors="replace")
+                diagnostics = rep.get("diagnostics", [])
+                error_rows = [
+                    {
+                        "file_path": rel_file,
+                        "error_code": d.get("code") or f"RHP-{req.stage}-001",
+                        "error_msg": f"line {d.get('line', 1)}:{d.get('column', 0)}: {d.get('message', '')}".strip(),
+                    }
+                    for d in diagnostics
+                ]
+                toon_errors = format_errors_toon(
+                    error_rows,
+                    passed_files=passed_files,
+                    error_key=error_key,
+                    docs_hint_code=error_rows[0]["error_code"] if error_rows else "RHP-lint-001",
+                )
+
+                first_line = diagnostics[0].get("line", 1) if diagnostics else 1
+                unit = find_code_unit(src, first_line, file_path=f_path)
+                rules = selector.select_rules(unit.code)
+                heur_names = ", ".join(r.id for r in rules[:3]) or "System Heuristics"
+
+                u_t0 = time.perf_counter()
+                try:
+                    total_ai_calls += 1
+                    ai_resp = await asyncio.to_thread(
+                        llm_runner.migrate_unit,
+                        unit_identifier=unit.identifier,
+                        code=unit.code,
+                        rules=rules,
+                        compiler_errors=toon_errors,
+                    )
+                    transformed = clean_code_fence(ai_resp.result.transformed_code)
+                    if transformed and transformed != unit.code:
+                        updated_src = replace_unit_in_source(src, unit, transformed)
+                        f_path.write_text(updated_src, encoding="utf-8")
+                        current_state["migrated_files"][rel_file] = updated_src
+                        current_state["file_statuses"][rel_file] = "migrated"
+                        healed_files.append(rel_file)
+                        yield format_sse("migration_event", {
+                            "phase": "file_verify",
+                            "event": "file_complete",
+                            "file": rel_file,
+                            "status": "migrated",
+                        })
+
+                    u_dur = f"{time.perf_counter() - u_t0:.2f}s"
+                    tokens = getattr(ai_resp, "usage", None)
+                    tok_count = getattr(tokens, "total_tokens", 0) if tokens else 0
+                    reason = (
+                        ai_resp.result.review_reason
+                        or f"Resolved {len(error_rows)} {req.stage} issue(s) in `{unit.identifier}`."
+                    )
+                    ai_logs.append({
+                        "id": f"resolve-{step_num}-{len(ai_logs)+1}",
+                        "unitName": unit.identifier,
+                        "filePath": rel_file,
+                        "model": llm_runner.model,
+                        "latency": u_dur,
+                        "tokens": tok_count,
+                        "cost": "$0.00",
+                        "whyUnsuccessful": reason,
+                        "diffBefore": "\n".join(f"- {l}" for l in unit.code.splitlines()[:12]),
+                        "diffAfter": "\n".join(f"+ {l}" for l in (transformed or unit.code).splitlines()[:12]),
+                        "heuristicRule": heur_names,
+                    })
+                except Exception as exc:
+                    ai_logs.append({
+                        "id": f"resolve-{step_num}-{len(ai_logs)+1}",
+                        "unitName": unit.identifier,
+                        "filePath": rel_file,
+                        "model": getattr(llm_runner, "model", "llm"),
+                        "latency": f"{time.perf_counter() - u_t0:.2f}s",
+                        "tokens": 0,
+                        "cost": "$0.00",
+                        "whyUnsuccessful": f"AI healing failed: {exc}",
+                        "diffBefore": unit.code[:200],
+                        "diffAfter": "",
+                        "heuristicRule": heur_names,
+                    })
+
+            dur = f"{time.perf_counter() - t0:.2f}s"
+            has_unhealed_skips = skipped_unscoped > 0 and len(ai_logs) == 0
+            step_payload = {
+                "stepNumber": step_num,
+                "stageLabel": stage_label,
+                "title": title,
+                "subtitle": subtitle,
+                "isAi": True,
+                "status": "issues" if has_unhealed_skips else "healed",
+                "statusText": f"{len(ai_logs)} healed" if not has_unhealed_skips else f"{len(ai_logs)} healed · {skipped_unscoped} skipped",
+                "command": f"rhp-migrate-ai heal --stage={req.stage} --files=failing",
+                "exitCodeText": f"0 ({skipped_unscoped} unscoped)" if has_unhealed_skips else "0 (Healed)",
+                "exitCodeOk": not has_unhealed_skips,
+                "duration": dur,
+                "description": f"AI diagnosed and healed {len(ai_logs)} failing unit(s) from {req.stage}.",
+                "totalFiles": len(failing_reports),
+                "flaggedFilesCount": len(failing_reports),
+                "files": [],
+                "aiLogs": ai_logs,
+            }
+            yield format_sse("pipeline_step", step_payload)
+
+            existing_steps = current_state.get("pipeline_steps") or []
+            if isinstance(existing_steps, list):
+                updated_steps = [s for s in existing_steps if isinstance(s, dict) and s.get("stepNumber") != step_num]
+                updated_steps.append(step_payload)
+                updated_steps.sort(key=lambda s: s.get("stepNumber", 0))
+                current_state["pipeline_steps"] = updated_steps
+            try:
+                state_file.write_text(json.dumps(current_state, indent=2), encoding="utf-8")
+                generate_workspace_csv(ws_dir)
+            except Exception:
+                pass
+
+            yield format_sse("done", {"resolved": len(healed_files), "ai_calls": total_ai_calls})
+        except Exception as exc:
+            yield format_sse("error", {"message": str(exc), "detail": traceback.format_exc()})
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+

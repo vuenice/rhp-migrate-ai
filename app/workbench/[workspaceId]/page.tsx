@@ -372,6 +372,7 @@ export default function WorkbenchPage() {
 
   const [migratedFiles, setMigratedFiles] = useState<Record<string, string>>({});
   const [isBatchMigrating, setIsBatchMigrating] = useState(false);
+  const [resolvingStage, setResolvingStage] = useState<"migrate" | "lint" | null>(null);
   const [batchProgress, setBatchProgress] = useState<{ current: number; total: number; currentFile: string }>({
     current: 0,
     total: 0,
@@ -478,7 +479,7 @@ export default function WorkbenchPage() {
   const updateAllPhpFileStatuses = useCallback(
     (nextStatus: FileStatus, onlyIfStatus?: FileStatus[]) => {
       const isPhpFile = (name: string) =>
-        name.endsWith(".php") || name.endsWith(".phtml") || name.includes(".blade.php");
+        name.endsWith(".php") || name.endsWith(".phtml") || name.includes(".blade.php") || name.endsWith(".rhp");
       const updateNode = (items: FileItem[]): FileItem[] =>
         items.map((item) => {
           if (item.type === "file" && isPhpFile(item.name)) {
@@ -1051,14 +1052,16 @@ export default function WorkbenchPage() {
       return;
     }
     const all = getAllFiles(files);
-    const pendingPhp = all.filter(
+    const projectFiles = all.filter(
       (f) =>
-        (f.name.endsWith(".php") || f.name.endsWith(".phtml") || f.name.includes(".blade.php")) &&
-        f.status !== "migrated"
+        f.name.endsWith(".php") ||
+        f.name.endsWith(".phtml") ||
+        f.name.includes(".blade.php") ||
+        f.name.endsWith(".rhp")
     );
 
-    if (pendingPhp.length === 0) {
-      addCompilerLog("info", "All PHP files are already migrated!");
+    if (projectFiles.length === 0) {
+      addCompilerLog("info", "No PHP or RHP files found in workspace.");
       return;
     }
 
@@ -1078,14 +1081,14 @@ export default function WorkbenchPage() {
               statusText: "Running",
               exitCodeText: "Running...",
               duration: "...",
-              totalFiles: pendingPhp.length,
+              totalFiles: projectFiles.length,
             }
           : { ...s }
       )
     );
-    // Turn all PHP file dots blue in the left sidebar while whole-project pipeline runs
+    // Turn all PHP/RHP file dots blue in the left sidebar while whole-project pipeline runs
     updateAllPhpFileStatuses("analyzing");
-    addCompilerLog("info", `Starting 3-stage / 6-step whole-project migration for ${pendingPhp.length} PHP files...`);
+    addCompilerLog("info", `Starting 3-stage / 6-step whole-project migration for ${projectFiles.length} file(s)...`);
 
     const headers = buildBYOKHeaders(byokConfig);
     const controller = new AbortController();
@@ -1232,6 +1235,97 @@ export default function WorkbenchPage() {
 
     if (!isBatchCancelledRef.current && !streamErrored) {
       addCompilerLog("success", "Batch migration completed! All workspace files processed.");
+    }
+  };
+
+  // Action: Resolve all errors on Migrate or Lint step with AI
+  const handleResolveWithAI = async (stage: "migrate" | "lint", step: StepInfo) => {
+    if (isBatchMigrating || resolvingStage) return;
+    if (!isBYOKConfigured(byokConfig)) {
+      addCompilerLog("error", "AI Provider setup is mandatory. Please configure your provider before resolving errors with AI.");
+      setIsSettingsOpen(true);
+      return;
+    }
+
+    setResolvingStage(stage);
+    addCompilerLog("info", `Resolving all ${stage} errors with AI...`);
+    const headers = buildBYOKHeaders(byokConfig);
+
+    try {
+      const response = await fetch(`/api/workspace/${workspaceId}/migrate/resolve`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...headers },
+        body: JSON.stringify({
+          stage,
+          files: step.files || [],
+          logs: step.logs || [],
+          raw_output: step.rawOutput || null,
+        }),
+      });
+
+      if (!response.ok || !response.body) {
+        throw new Error(`Resolve with AI returned HTTP ${response.status}`);
+      }
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let currentEvent = "";
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() || "";
+
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (trimmed === "") {
+            currentEvent = "";
+          } else if (trimmed.startsWith("event:")) {
+            currentEvent = trimmed.replace("event:", "").trim();
+          } else if (trimmed.startsWith("data:")) {
+            const jsonStr = trimmed.replace("data:", "").trim();
+            if (!jsonStr) continue;
+            try {
+              const payload = JSON.parse(jsonStr);
+              if (currentEvent === "pipeline_step") {
+                const updatedStep = payload as StepInfo;
+                setPipelineSteps((prev) => {
+                  const base: StepInfo[] =
+                    prev && prev.length === 6
+                      ? [...prev]
+                      : INITIAL_STEPS.map((s) => ({ ...s }));
+                  const idx = updatedStep.stepNumber - 1;
+                  if (idx >= 0 && idx < 6) {
+                    base[idx] = updatedStep;
+                  }
+                  return base;
+                });
+              } else if (currentEvent === "migration_event") {
+                if (payload.phase === "file_verify" && payload.event === "file_complete") {
+                  const newStatus: FileStatus = payload.status === "migrated" ? "migrated" : "warning";
+                  updateFileStatus(payload.file, newStatus);
+                }
+              } else if (currentEvent === "error") {
+                addCompilerLog("error", `AI resolve error: ${payload.message || "Unknown error"}`);
+              } else if (currentEvent === "done") {
+                addCompilerLog("success", `✔ Resolved ${payload.resolved || 0} file(s) with AI.`);
+              }
+            } catch (err) {
+              console.warn("Failed to parse SSE payload:", err);
+            }
+          }
+        }
+      }
+
+      await fetchWorkspaceTree();
+    } catch (err: any) {
+      addCompilerLog("error", `Resolve with AI failed: ${err.message}`);
+    } finally {
+      setResolvingStage(null);
     }
   };
 
@@ -1411,6 +1505,8 @@ export default function WorkbenchPage() {
               isInitializingManifest={isInitializingManifest}
               pipelineSteps={pipelineSteps}
               pipelineMetrics={pipelineMetrics}
+              onResolveWithAI={handleResolveWithAI}
+              resolvingStage={resolvingStage}
             />
           ) : (
             /* FILE OPENED: Monaco Diff / Pre-Migration / Streaming / Post-Migration Diff */

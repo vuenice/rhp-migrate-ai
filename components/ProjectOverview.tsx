@@ -23,9 +23,14 @@ import {
   ChevronsUpDown,
   BookOpen,
   X,
+  Flag,
+  Copy,
+  Check,
+  Terminal,
 } from "lucide-react";
 
 import { FileItem, ActiveRulesResponse } from "@/types/workbench";
+import { WorkspaceTerminal } from "@/components/WorkspaceTerminal";
 
 // ---------------------------------------------------------------------------
 // Type Definitions
@@ -68,6 +73,7 @@ export interface StepInfo {
   flaggedFilesCount: number;
   files: FileReport[];
   logs?: string[];
+  rawOutput?: string | null;
   aiLogs?: Array<{
     id: string;
     unitName: string;
@@ -251,6 +257,8 @@ interface ProjectOverviewProps {
   isInitializingManifest?: boolean;
   pipelineSteps?: StepInfo[] | null;
   pipelineMetrics?: PipelineMetrics | null;
+  onResolveWithAI?: (stage: "migrate" | "lint", step: StepInfo) => void;
+  resolvingStage?: "migrate" | "lint" | null;
 }
 
 export function ProjectOverview({
@@ -267,15 +275,35 @@ export function ProjectOverview({
   isInitializingManifest,
   pipelineSteps,
   pipelineMetrics,
+  onResolveWithAI,
+  resolvingStage,
 }: ProjectOverviewProps) {
   const [selectedStepIndex, setSelectedStepIndex] = useState<number>(0);
-  const [activeTab, setActiveTab] = useState<"errors" | "ai_logs">("errors");
+  const [activeTab, setActiveTab] = useState<"errors" | "ai_logs" | "terminal">("errors");
 
   // Scalable filtering & pagination for 100+ issues
   const [issueSearch, setIssueSearch] = useState<string>("");
   const [severityFilter, setSeverityFilter] = useState<"all" | "error" | "warning">("all");
   const [currentPage, setCurrentPage] = useState<number>(1);
   const [expandedFiles, setExpandedFiles] = useState<Record<string, boolean>>({});
+  const [showRawOutput, setShowRawOutput] = useState<boolean>(false);
+  const [reportModalData, setReportModalData] = useState<{
+    title: string;
+    filePath?: string;
+    diagnostic?: DiagnosticItem;
+  } | null>(null);
+  const [reportNote, setReportNote] = useState<string>("");
+  const [isReporting, setIsReporting] = useState<boolean>(false);
+  const [reportResult, setReportResult] = useState<{
+    status: string;
+    issue_id: string;
+    markdown_path: string;
+    markdown: string;
+    github_issue_url?: string | null;
+    github_new_issue_url: string;
+  } | null>(null);
+  const [reportError, setReportError] = useState<string | null>(null);
+  const [copiedMarkdown, setCopiedMarkdown] = useState<boolean>(false);
 
   const [activeHeuristics, setActiveHeuristics] = useState(DEFAULT_HEURISTICS);
   const [isLearningsDrawerOpen, setIsLearningsDrawerOpen] = useState<boolean>(false);
@@ -450,6 +478,52 @@ export function ProjectOverview({
         type: "file",
         status: "warning",
       });
+    }
+  };
+
+  const openReportModal = (diag?: DiagnosticItem, filePath?: string) => {
+    const defaultTitle = diag
+      ? `Unclear diagnostic in ${activeStep.title} (${diag.code || "CLI"})`
+      : `Unclear output in ${activeStep.title}`;
+    setReportModalData({ title: defaultTitle, filePath, diagnostic: diag });
+    setReportNote("");
+    setReportResult(null);
+    setReportError(null);
+    setCopiedMarkdown(false);
+  };
+
+  const handleSubmitReport = async () => {
+    if (!reportModalData || isReporting) return;
+    setIsReporting(true);
+    setReportError(null);
+    try {
+      const res = await fetch("/api/issues/report", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: reportModalData.title.trim() || `Issue in ${activeStep.title}`,
+          user_note: reportNote,
+          workspace_id: workspaceId,
+          step_number: activeStep.stepNumber,
+          step_title: activeStep.title,
+          command: activeStep.command,
+          exit_code_text: activeStep.exitCodeText,
+          file_path: reportModalData.filePath ?? null,
+          diagnostic: reportModalData.diagnostic ?? null,
+          logs: activeStep.logs || [],
+          raw_output: activeStep.rawOutput || null,
+        }),
+      });
+      if (!res.ok) {
+        const errText = await res.text();
+        throw new Error(errText || `Request failed (${res.status})`);
+      }
+      const data = await res.json();
+      setReportResult(data);
+    } catch (err) {
+      setReportError(err instanceof Error ? err.message : "Failed to submit issue report.");
+    } finally {
+      setIsReporting(false);
     }
   };
 
@@ -765,33 +839,78 @@ export function ProjectOverview({
                 </p>
               </div>
 
-              {/* Clean Segmented Tabs */}
-              <div className="flex items-center bg-[#0b0d12] p-1 rounded-lg border border-neutral-800 text-xs">
-                <button
-                  type="button"
-                  onClick={() => setActiveTab("errors")}
-                  className={`px-3 py-1.5 rounded-md transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
-                    activeTab === "errors"
-                      ? "bg-neutral-800 text-neutral-100 font-medium"
-                      : "text-neutral-400 hover:text-neutral-200"
-                  }`}
-                >
-                  {isStepFailed(activeStep) && (
-                    <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
+              {/* Action + Clean Segmented Tabs */}
+              <div className="flex flex-wrap items-center gap-2.5">
+                {(activeStep.stepNumber === 1 || activeStep.stepNumber === 3) &&
+                  (isStepFailed(activeStep) ||
+                    activeStep.status === "issues" ||
+                    totalCounts.errors > 0 ||
+                    totalCounts.total > 0) &&
+                  onResolveWithAI && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onResolveWithAI(
+                          activeStep.stepNumber === 1 ? "migrate" : "lint",
+                          activeStep
+                        )
+                      }
+                      disabled={isBatchMigrating || Boolean(resolvingStage)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium transition-colors disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer shadow-sm"
+                    >
+                      {resolvingStage === (activeStep.stepNumber === 1 ? "migrate" : "lint") ? (
+                        <>
+                          <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                          <span>Resolving with AI...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Sparkles className="h-3.5 w-3.5" />
+                          <span>Resolve all with AI</span>
+                        </>
+                      )}
+                    </button>
                   )}
-                  <span>Output &amp; Issues ({totalCounts.total})</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab("ai_logs")}
-                  className={`px-3 py-1.5 rounded-md transition-colors cursor-pointer ${
-                    activeTab === "ai_logs"
-                      ? "bg-neutral-800 text-neutral-100 font-medium"
-                      : "text-neutral-400 hover:text-neutral-200"
-                  }`}
-                >
-                  AI Reasoning ({activeStep.aiLogs?.length || 0})
-                </button>
+
+                <div className="flex items-center bg-[#0b0d12] p-1 rounded-lg border border-neutral-800 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("errors")}
+                    className={`px-3 py-1.5 rounded-md transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
+                      activeTab === "errors"
+                        ? "bg-neutral-800 text-neutral-100 font-medium"
+                        : "text-neutral-400 hover:text-neutral-200"
+                    }`}
+                  >
+                    {isStepFailed(activeStep) && (
+                      <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
+                    )}
+                    <span>Output &amp; Issues ({totalCounts.total})</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("ai_logs")}
+                    className={`px-3 py-1.5 rounded-md transition-colors cursor-pointer ${
+                      activeTab === "ai_logs"
+                        ? "bg-neutral-800 text-neutral-100 font-medium"
+                        : "text-neutral-400 hover:text-neutral-200"
+                    }`}
+                  >
+                    AI Reasoning ({activeStep.aiLogs?.length || 0})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("terminal")}
+                    className={`px-3 py-1.5 rounded-md transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
+                      activeTab === "terminal"
+                        ? "bg-neutral-800 text-neutral-100 font-medium"
+                        : "text-neutral-400 hover:text-neutral-200"
+                    }`}
+                  >
+                    <Terminal className="h-3.5 w-3.5 text-emerald-400" />
+                    <span>Live Terminal</span>
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -916,13 +1035,39 @@ export function ProjectOverview({
                 </div>
               )}
 
-              {activeStep.logs && activeStep.logs.length > 0 && (
-                <div className="border-b border-neutral-800/80 bg-[#090b10] px-5 py-3.5 space-y-1.5">
+              {(activeStep.logs && activeStep.logs.length > 0 || activeStep.rawOutput) && (
+                <div className="border-b border-neutral-800/80 bg-[#090b10] px-5 py-3.5 space-y-2">
                   <div className="flex items-center justify-between text-[11px] font-mono text-neutral-400">
-                    <span>Command Output ({activeStep.logs.length} lines)</span>
+                    <span>
+                      {showRawOutput && activeStep.rawOutput
+                        ? "Raw CLI Output"
+                        : `Command Output (${activeStep.logs?.length || 0} lines)`}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      {activeStep.rawOutput && (
+                        <button
+                          type="button"
+                          onClick={() => setShowRawOutput((prev) => !prev)}
+                          className="px-2 py-0.5 rounded border border-neutral-800 bg-neutral-900/80 hover:bg-neutral-800 text-neutral-300 text-[11px] cursor-pointer transition-colors"
+                        >
+                          {showRawOutput ? "Formatted Logs" : "Raw CLI Output"}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => openReportModal()}
+                        className="px-2 py-0.5 rounded border border-neutral-800 bg-neutral-900/80 hover:bg-amber-950/50 hover:border-amber-500/40 text-neutral-300 hover:text-amber-200 text-[11px] cursor-pointer transition-colors inline-flex items-center gap-1"
+                        title="Report unclear CLI output or unexpected behavior"
+                      >
+                        <Flag className="h-3 w-3" />
+                        <span>Report Issue</span>
+                      </button>
+                    </div>
                   </div>
                   <pre className="text-xs font-mono text-neutral-300 whitespace-pre-wrap break-words max-h-64 overflow-y-auto leading-relaxed">
-                    {activeStep.logs.join("\n")}
+                    {showRawOutput && activeStep.rawOutput
+                      ? activeStep.rawOutput
+                      : (activeStep.logs || []).join("\n")}
                   </pre>
                 </div>
               )}
@@ -990,7 +1135,11 @@ export function ProjectOverview({
                             )}
                             <FileCode2 className="h-4 w-4 text-neutral-400 shrink-0" />
                             <span className="font-mono text-xs font-medium text-neutral-100 truncate">
-                              {fileGroup.filePath}
+                              {fileGroup.filePath ? (
+                                fileGroup.filePath
+                              ) : (
+                                <span className="text-amber-300">Project-level / Unscoped</span>
+                              )}
                             </span>
                             <span className="text-[11px] font-mono text-neutral-500 shrink-0">
                               ({issueCount})
@@ -1008,17 +1157,19 @@ export function ProjectOverview({
                                 {fileGroup.warningCount} warn
                               </span>
                             )}
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleOpenFile(fileGroup.filePath);
-                              }}
-                              className="text-neutral-400 hover:text-neutral-100 flex items-center gap-1 cursor-pointer pl-2"
-                            >
-                              <span>Open</span>
-                              <ExternalLink className="h-3 w-3" />
-                            </button>
+                            {fileGroup.filePath && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleOpenFile(fileGroup.filePath);
+                                }}
+                                className="text-neutral-400 hover:text-neutral-100 flex items-center gap-1 cursor-pointer pl-2"
+                              >
+                                <span>Open</span>
+                                <ExternalLink className="h-3 w-3" />
+                              </button>
+                            )}
                           </div>
                         </div>
 
@@ -1045,23 +1196,51 @@ export function ProjectOverview({
                                     <span className="text-neutral-300">
                                       Ln {diag.line}, Col {diag.column}
                                     </span>
-                                    <span className="text-neutral-500">
+                                    <span className="px-1.5 py-0.5 rounded bg-neutral-800/80 text-neutral-400 text-[11px]">
                                       {diag.code}
                                     </span>
                                   </div>
 
-                                  <button
-                                    type="button"
-                                    onClick={() => handleOpenFile(fileGroup.filePath)}
-                                    className="text-[11px] font-mono text-neutral-500 hover:text-neutral-200 cursor-pointer"
-                                  >
-                                    Go to line →
-                                  </button>
+                                  <div className="flex items-center gap-3">
+                                    <button
+                                      type="button"
+                                      onClick={() => openReportModal(diag, fileGroup.filePath)}
+                                      className="text-[11px] font-mono text-neutral-500 hover:text-amber-300 cursor-pointer inline-flex items-center gap-1"
+                                      title="Report this diagnostic"
+                                    >
+                                      <Flag className="h-3 w-3" />
+                                      <span>Report</span>
+                                    </button>
+                                    {fileGroup.filePath && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleOpenFile(fileGroup.filePath)}
+                                        className="text-[11px] font-mono text-neutral-500 hover:text-neutral-200 cursor-pointer"
+                                      >
+                                        Go to line →
+                                      </button>
+                                    )}
+                                  </div>
                                 </div>
 
-                                <p className="text-[13px] text-neutral-300 leading-relaxed max-w-3xl">
-                                  {diag.message}
-                                </p>
+                                {diag.message ? (
+                                  <p className="text-[13px] text-neutral-300 leading-relaxed max-w-3xl">
+                                    {diag.message}
+                                  </p>
+                                ) : (
+                                  <p className="text-xs text-neutral-500 italic">
+                                    No diagnostic message returned by CLI.
+                                    {activeStep.rawOutput && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setShowRawOutput(true)}
+                                        className="ml-1.5 text-amber-300 hover:underline not-italic cursor-pointer"
+                                      >
+                                        View Raw CLI Output
+                                      </button>
+                                    )}
+                                  </p>
+                                )}
 
                                 {diag.beforeSnippet && (
                                   <pre className="p-3 rounded-md bg-[#090b10] border border-neutral-800/70 text-xs font-mono overflow-x-auto leading-relaxed">
@@ -1168,6 +1347,24 @@ export function ProjectOverview({
               )}
             </div>
           )}
+
+          {/* TAB 3: LIVE WEBSOCKET TERMINAL */}
+          {activeTab === "terminal" && (
+            <div className="p-5">
+              <WorkspaceTerminal
+                workspaceId={workspaceId}
+                onSelectLocation={(filePath) => {
+                  const normalized = filePath.replace(/^\.\//, "");
+                  const match = files.find(
+                    (f) => f.path === normalized || f.path.endsWith(`/${normalized}`)
+                  );
+                  if (match) {
+                    onSelectFile(match);
+                  }
+                }}
+              />
+            </div>
+          )}
         </div>
       </div>
 
@@ -1225,6 +1422,181 @@ export function ProjectOverview({
                 </div>
               ))}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Report Issue Modal */}
+      {reportModalData && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-xs p-4"
+          onClick={() => setReportModalData(null)}
+        >
+          <div
+            className="w-full max-w-lg rounded-xl bg-[#11131a] border border-neutral-800 shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-neutral-800 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Flag className="w-4 h-4 text-amber-400" />
+                <h3 className="text-sm font-semibold text-neutral-100">
+                  Report Unclear Diagnostic / Output
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReportModalData(null)}
+                className="p-1 rounded-lg text-neutral-400 hover:text-neutral-100 hover:bg-neutral-800 cursor-pointer"
+                title="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {reportResult ? (
+              <div className="p-5 space-y-4">
+                <div className="p-3.5 rounded-lg bg-emerald-950/40 border border-emerald-500/30 text-xs text-emerald-200 space-y-1">
+                  <div className="font-semibold flex items-center gap-1.5">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                    <span>
+                      {reportResult.github_issue_url
+                        ? "Report saved and GitHub issue created!"
+                        : "Report saved to backend!"}
+                    </span>
+                  </div>
+                  <div className="font-mono text-[11px] text-emerald-300/80 break-all">
+                    {reportResult.markdown_path}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-end gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard.writeText(reportResult.markdown);
+                      setCopiedMarkdown(true);
+                      setTimeout(() => setCopiedMarkdown(false), 2000);
+                    }}
+                    className="px-3 py-1.5 rounded-lg border border-neutral-700 bg-neutral-900 hover:bg-neutral-800 text-neutral-200 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    {copiedMarkdown ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-400" />
+                        <span>Copied Markdown</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>Copy Markdown</span>
+                      </>
+                    )}
+                  </button>
+
+                  <a
+                    href={reportResult.github_issue_url || reportResult.github_new_issue_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium inline-flex items-center gap-1.5"
+                  >
+                    <span>{reportResult.github_issue_url ? "View GitHub Issue" : "Open on GitHub"}</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+
+                  <button
+                    type="button"
+                    onClick={() => setReportModalData(null)}
+                    className="px-3 py-1.5 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-neutral-200 text-xs font-medium cursor-pointer"
+                  >
+                    Done
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="p-5 space-y-4">
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-medium text-neutral-300">
+                    Issue Title
+                  </label>
+                  <input
+                    type="text"
+                    value={reportModalData.title}
+                    onChange={(e) =>
+                      setReportModalData((prev) =>
+                        prev ? { ...prev, title: e.target.value } : prev
+                      )
+                    }
+                    className="w-full px-3 py-2 rounded-lg bg-[#0b0d12] border border-neutral-800 text-xs text-neutral-100 focus:outline-none focus:border-neutral-600"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-medium text-neutral-300">
+                    What was unclear or unexpected? (Optional)
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={reportNote}
+                    onChange={(e) => setReportNote(e.target.value)}
+                    placeholder="e.g., No file path or error message was shown for this lint warning..."
+                    className="w-full px-3 py-2 rounded-lg bg-[#0b0d12] border border-neutral-800 text-xs text-neutral-100 placeholder:text-neutral-600 focus:outline-none focus:border-neutral-600 resize-y"
+                  />
+                </div>
+
+                <details className="rounded-lg bg-[#0b0d12] border border-neutral-800/80 text-xs">
+                  <summary className="px-3 py-2 text-neutral-400 cursor-pointer select-none font-mono text-[11px]">
+                    Attached Context ({activeStep.title} · {activeStep.exitCodeText})
+                  </summary>
+                  <pre className="px-3 pb-3 pt-1 text-[11px] font-mono text-neutral-400 whitespace-pre-wrap break-words max-h-40 overflow-y-auto border-t border-neutral-800/60">
+                    {JSON.stringify(
+                      {
+                        step: activeStep.title,
+                        command: activeStep.command,
+                        exitCodeText: activeStep.exitCodeText,
+                        filePath: reportModalData.filePath ?? null,
+                        diagnostic: reportModalData.diagnostic ?? null,
+                        rawOutput: activeStep.rawOutput ? `${activeStep.rawOutput.slice(0, 300)}...` : null,
+                      },
+                      null,
+                      2
+                    )}
+                  </pre>
+                </details>
+
+                {reportError && (
+                  <div className="p-2.5 rounded-lg bg-rose-950/40 border border-rose-500/40 text-xs text-rose-300">
+                    {reportError}
+                  </div>
+                )}
+
+                <div className="flex items-center justify-end gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setReportModalData(null)}
+                    className="px-3.5 py-1.5 rounded-lg border border-neutral-800 bg-neutral-900 hover:bg-neutral-800 text-neutral-300 text-xs font-medium cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSubmitReport}
+                    disabled={isReporting}
+                    className="px-4 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-neutral-950 text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                  >
+                    {isReporting ? (
+                      <>
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                        <span>Submitting...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Flag className="w-3.5 h-3.5" />
+                        <span>Submit Report</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}
