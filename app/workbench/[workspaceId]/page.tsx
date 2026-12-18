@@ -1041,6 +1041,10 @@ export default function WorkbenchPage() {
   // Action: Automated batch migration across all pending PHP files
   const handleBatchMigrate = async () => {
     if (isBatchMigrating) return;
+    if (hasManifest !== true) {
+      addCompilerLog("error", "Project manifest (rhp.toml) is missing. Please initialize rhp.toml before migrating.");
+      return;
+    }
     if (!isBYOKConfigured(byokConfig)) {
       addCompilerLog("error", "AI Provider setup is mandatory. Please configure your provider before running batch migration.");
       setIsSettingsOpen(true);

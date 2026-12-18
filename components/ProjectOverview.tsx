@@ -31,7 +31,7 @@ import { FileItem, ActiveRulesResponse } from "@/types/workbench";
 // Type Definitions
 // ---------------------------------------------------------------------------
 
-export type StepState = "done" | "running" | "queued" | "issues" | "healed";
+export type StepState = "done" | "running" | "queued" | "issues" | "healed" | "failed" | "skipped";
 
 export interface DiagnosticItem {
   code: string;
@@ -453,8 +453,21 @@ export function ProjectOverview({
     }
   };
 
-  const getStatusDot = (status: StepState) => {
-    switch (status) {
+  const isStepFailed = (step: StepInfo) =>
+    step.status === "failed" ||
+    (step.status === "issues" && step.statusText === "Error" && step.files.length === 0);
+
+  const failedSteps = useMemo(() => steps.filter(isStepFailed), [steps]);
+  const issueSteps = useMemo(
+    () => steps.filter((s) => !isStepFailed(s) && s.status === "issues"),
+    [steps]
+  );
+
+  const getStatusDot = (step: StepInfo) => {
+    if (isStepFailed(step)) {
+      return <span className="w-2 h-2 rounded-full bg-rose-500" />;
+    }
+    switch (step.status) {
       case "running":
         return <span className="w-2 h-2 rounded-full bg-sky-400 animate-pulse" />;
       case "issues":
@@ -462,9 +475,34 @@ export function ProjectOverview({
       case "healed":
       case "done":
         return <span className="w-2 h-2 rounded-full bg-emerald-400" />;
+      case "skipped":
+        return <span className="w-2 h-2 rounded-full bg-neutral-500" />;
       default:
         return <span className="w-2 h-2 rounded-full bg-neutral-600" />;
     }
+  };
+
+  const getStepCardClasses = (step: StepInfo, isSelected: boolean) => {
+    if (isStepFailed(step)) {
+      return isSelected
+        ? "bg-rose-950/35 border-rose-400/80"
+        : "bg-rose-950/20 border-rose-500/45 hover:border-rose-400/70";
+    }
+    if (step.status === "issues") {
+      return isSelected
+        ? "bg-amber-950/30 border-amber-400/75"
+        : "bg-amber-950/15 border-amber-500/40 hover:border-amber-400/65";
+    }
+    return isSelected
+      ? "bg-neutral-800/80 border-neutral-500"
+      : "bg-[#0d0f15] border-neutral-800/80 hover:border-neutral-700";
+  };
+
+  const getStatusTextClasses = (step: StepInfo) => {
+    if (isStepFailed(step)) return "text-rose-300 font-medium";
+    if (step.status === "issues") return "text-amber-300";
+    if (step.status === "skipped") return "text-neutral-500";
+    return "text-neutral-300";
   };
 
   return (
@@ -477,14 +515,26 @@ export function ProjectOverview({
           <div className="lg:col-span-3 p-5 rounded-xl bg-[#11131a] border border-neutral-800/80">
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div className="space-y-1.5 max-w-2xl">
-                {(hasManifest !== false || projectName) && (
-                  <div className="flex items-center gap-2.5 text-xs text-neutral-400 font-mono">
+                {(hasManifest !== false || projectName || (!isBatchMigrating && (failedSteps.length > 0 || issueSteps.length > 0))) && (
+                  <div className="flex flex-wrap items-center gap-2.5 text-xs text-neutral-400 font-mono">
                     {hasManifest !== false && (
                       <span className="text-neutral-500">rhp.toml active</span>
                     )}
                     {projectName && (
                       <span className="text-neutral-400 flex items-center gap-1">
                         {hasManifest !== false && "·"} <FolderGit2 className="h-3 w-3 text-neutral-400" /> {projectName}
+                      </span>
+                    )}
+                    {!isBatchMigrating && failedSteps.length > 0 && (
+                      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-rose-950/60 border border-rose-500/40 text-rose-300 text-[11px] font-sans font-medium">
+                        <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
+                        Incomplete · Failed at {failedSteps.map((s) => s.title).join(", ")}
+                      </span>
+                    )}
+                    {!isBatchMigrating && failedSteps.length === 0 && issueSteps.length > 0 && (
+                      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-amber-950/50 border border-amber-500/40 text-amber-300 text-[11px] font-sans font-medium">
+                        <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
+                        Completed with Issues
                       </span>
                     )}
                   </div>
@@ -500,63 +550,65 @@ export function ProjectOverview({
                 </p>
               </div>
 
-              {/* Action Buttons */}
-              <div className="flex items-center gap-2.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={onBatchMigrate}
-                  disabled={isBatchMigrating}
-                  className="flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-medium text-xs transition-colors disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
-                >
-                  {isBatchMigrating ? (
-                    <>
-                      <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-                      <span>
-                        Migrating ({batchProgress?.current || 1}/{batchProgress?.total || 6})...
-                      </span>
-                    </>
-                  ) : (
-                    <>
-                      <Zap className="h-3.5 w-3.5" />
-                      <span>
-                        {steps.some((s) => s.status !== "queued")
-                          ? "Re-run Pipeline"
-                          : "Migrate Project"}
-                      </span>
-                      <ArrowRight className="h-3.5 w-3.5" />
-                    </>
-                  )}
-                </button>
-
-                {onStopBatchMigrate && (
+              {/* Action Buttons — only available once rhp.toml is initialized */}
+              {hasManifest === true && (
+                <div className="flex items-center gap-2.5 shrink-0">
                   <button
                     type="button"
-                    onClick={onStopBatchMigrate}
-                    disabled={!isBatchMigrating}
-                    className={`flex items-center gap-1.5 px-3.5 py-2 rounded-lg border text-xs font-medium transition-colors ${
-                      isBatchMigrating
-                        ? "bg-rose-950/60 hover:bg-rose-900/70 border-rose-500/50 text-rose-300 cursor-pointer"
-                        : "bg-neutral-900/60 border-neutral-800 text-neutral-600 cursor-not-allowed opacity-60"
-                    }`}
+                    onClick={onBatchMigrate}
+                    disabled={isBatchMigrating}
+                    className="flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-medium text-xs transition-colors disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
                   >
-                    <Square
-                      className={`h-3 w-3 ${
-                        isBatchMigrating ? "fill-rose-400 text-rose-400" : "fill-neutral-600 text-neutral-600"
-                      }`}
-                    />
-                    <span>Stop Migration</span>
+                    {isBatchMigrating ? (
+                      <>
+                        <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                        <span>
+                          Migrating ({batchProgress?.current || 1}/{batchProgress?.total || 6})...
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <Zap className="h-3.5 w-3.5" />
+                        <span>
+                          {steps.some((s) => s.status !== "queued")
+                            ? "Re-run Pipeline"
+                            : "Migrate Project"}
+                        </span>
+                        <ArrowRight className="h-3.5 w-3.5" />
+                      </>
+                    )}
                   </button>
-                )}
-              </div>
+
+                  {onStopBatchMigrate && (
+                    <button
+                      type="button"
+                      onClick={onStopBatchMigrate}
+                      disabled={!isBatchMigrating}
+                      className={`flex items-center gap-1.5 px-3.5 py-2 rounded-lg border text-xs font-medium transition-colors ${
+                        isBatchMigrating
+                          ? "bg-rose-950/60 hover:bg-rose-900/70 border-rose-500/50 text-rose-300 cursor-pointer"
+                          : "bg-neutral-900/60 border-neutral-800 text-neutral-600 cursor-not-allowed opacity-60"
+                      }`}
+                    >
+                      <Square
+                        className={`h-3 w-3 ${
+                          isBatchMigrating ? "fill-rose-400 text-rose-400" : "fill-neutral-600 text-neutral-600"
+                        }`}
+                      />
+                      <span>Stop Migration</span>
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
 
-            {/* Missing rhp.toml Scaffolding Alert (Restored) */}
+            {/* Missing rhp.toml Scaffolding Alert */}
             {hasManifest === false && (
               <div className="mt-4 p-3.5 rounded-xl border border-amber-500/30 bg-amber-950/20 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5 text-xs text-amber-200">
                   <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0" />
                   <span>
-                    <strong>Project manifest (<code>rhp.toml</code>) is missing:</strong> Single-file migration (<code className="font-mono text-amber-300">rhp migrate --file=...</code>) strictly requires an <code className="font-mono">rhp.toml</code> manifest at the project root to map PSR-4 namespaces. Whole-project migration runs directly.
+                    <strong>Project manifest (<code>rhp.toml</code>) is missing:</strong> Migration strictly requires an <code className="font-mono">rhp.toml</code> manifest at the project root to map PSR-4 namespaces and project configuration. Initialize <code className="font-mono">rhp.toml</code> to start migrating.
                   </span>
                 </div>
                 {onInitManifest && (
@@ -637,6 +689,9 @@ export function ProjectOverview({
                   <span className="w-1.5 h-1.5 rounded-full bg-amber-400" /> Issues
                 </span>
                 <span className="flex items-center gap-1.5">
+                  <span className="w-1.5 h-1.5 rounded-full bg-rose-500" /> Failed
+                </span>
+                <span className="flex items-center gap-1.5">
                   <span className="w-1.5 h-1.5 rounded-full bg-sky-400" /> Running
                 </span>
               </div>
@@ -664,16 +719,15 @@ export function ProjectOverview({
                     key={step.stepNumber}
                     type="button"
                     onClick={() => handleSelectStep(idx)}
-                    className={`p-3 rounded-lg border text-left transition-colors cursor-pointer ${
+                    className={`p-3 rounded-lg border text-left transition-colors cursor-pointer ${getStepCardClasses(
+                      step,
                       isSelected
-                        ? "bg-neutral-800/80 border-neutral-500"
-                        : "bg-[#0d0f15] border-neutral-800/80 hover:border-neutral-700"
-                    }`}
+                    )}`}
                   >
                     <div className="flex items-center justify-between text-[10px] font-mono mb-1.5">
                       <span className="text-neutral-500">{step.stageLabel}</span>
-                      <span className="inline-flex items-center gap-1.5 text-neutral-300">
-                        {getStatusDot(step.status)}
+                      <span className={`inline-flex items-center gap-1.5 ${getStatusTextClasses(step)}`}>
+                        {getStatusDot(step)}
                         <span>{step.statusText}</span>
                       </span>
                     </div>
@@ -716,13 +770,16 @@ export function ProjectOverview({
                 <button
                   type="button"
                   onClick={() => setActiveTab("errors")}
-                  className={`px-3 py-1.5 rounded-md transition-colors cursor-pointer ${
+                  className={`px-3 py-1.5 rounded-md transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
                     activeTab === "errors"
                       ? "bg-neutral-800 text-neutral-100 font-medium"
                       : "text-neutral-400 hover:text-neutral-200"
                   }`}
                 >
-                  Output &amp; Issues ({totalCounts.total})
+                  {isStepFailed(activeStep) && (
+                    <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
+                  )}
+                  <span>Output &amp; Issues ({totalCounts.total})</span>
                 </button>
                 <button
                   type="button"
@@ -739,14 +796,22 @@ export function ProjectOverview({
             </div>
 
             {/* Command Strip */}
-            <div className="px-3 py-2 rounded-lg bg-[#090b10] border border-neutral-800/80 flex items-center justify-between text-xs font-mono">
+            <div
+              className={`px-3 py-2 rounded-lg bg-[#090b10] border flex items-center justify-between text-xs font-mono ${
+                isStepFailed(activeStep) ? "border-rose-500/40" : "border-neutral-800/80"
+              }`}
+            >
               <div className="flex items-center gap-2 text-neutral-300 truncate">
                 <span className="text-neutral-500">$</span>
                 <span>{activeStep.command}</span>
               </div>
               <span
                 className={`text-[11px] shrink-0 ${
-                  activeStep.exitCodeOk ? "text-emerald-400" : "text-amber-400"
+                  activeStep.exitCodeOk
+                    ? "text-emerald-400"
+                    : isStepFailed(activeStep)
+                    ? "text-rose-400"
+                    : "text-amber-400"
                 }`}
               >
                 exit {activeStep.exitCodeText}
@@ -841,6 +906,16 @@ export function ProjectOverview({
                 </div>
               )}
 
+              {isStepFailed(activeStep) && (
+                <div className="border-b border-rose-500/30 bg-rose-950/25 px-5 py-3 flex items-center gap-2.5 text-xs text-rose-200">
+                  <AlertCircle className="h-4 w-4 text-rose-400 shrink-0" />
+                  <span>
+                    <strong className="font-semibold text-rose-100">Step did not complete:</strong>{" "}
+                    The command exited abnormally, so file diagnostics could not be collected and downstream healing was skipped.
+                  </span>
+                </div>
+              )}
+
               {activeStep.logs && activeStep.logs.length > 0 && (
                 <div className="border-b border-neutral-800/80 bg-[#090b10] px-5 py-3.5 space-y-1.5">
                   <div className="flex items-center justify-between text-[11px] font-mono text-neutral-400">
@@ -865,18 +940,30 @@ export function ProjectOverview({
                   </div>
                 ) : activeStep.logs && activeStep.logs.length > 0 && activeStep.files.length === 0 ? null : (
                   <div className="p-10 text-center space-y-1.5">
-                    <CheckCircle2 className="h-6 w-6 text-emerald-400 mx-auto opacity-80" />
+                    {activeStep.status === "skipped" ? (
+                      <AlertCircle className="h-6 w-6 text-neutral-500 mx-auto opacity-80" />
+                    ) : (
+                      <CheckCircle2 className="h-6 w-6 text-emerald-400 mx-auto opacity-80" />
+                    )}
                     <div className="text-sm font-medium text-neutral-200">
                       {activeStep.files.length === 0
                         ? activeStep.status === "queued"
-                          ? "Step queued — click Migrate Project to run"
+                          ? hasManifest === true
+                            ? "Step queued — click Migrate Project to run"
+                            : "Step queued — initialize rhp.toml to run"
+                          : activeStep.status === "skipped"
+                          ? "Not run — skipped due to upstream failure"
                           : "No diagnostics in this step"
                         : "No matching issues"}
                     </div>
                     <p className="text-xs text-neutral-500">
                       {activeStep.files.length === 0
                         ? activeStep.status === "queued"
-                          ? "Click Migrate Project above to start the 3-stage pipeline."
+                          ? hasManifest === true
+                            ? "Click Migrate Project above to start the 3-stage pipeline."
+                            : "Initialize rhp.toml above to enable the 3-stage pipeline."
+                          : activeStep.status === "skipped"
+                          ? "Fix the failed upstream step and re-run the pipeline."
                           : "Clean pass — no files required healing."
                         : "Try clearing your search or severity filter."}
                     </p>
