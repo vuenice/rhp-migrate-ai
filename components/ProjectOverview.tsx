@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useState, useEffect } from "react";
+import React, { useMemo, useState, useEffect, useRef } from "react";
 import {
   FolderGit2,
   Sparkles,
@@ -109,7 +109,7 @@ export const INITIAL_STEPS: StepInfo[] = [
     isAi: false,
     status: "queued",
     statusText: "Queued",
-    command: "rhp migrate . --format=json",
+    command: "rhp migrate . --stream",
     exitCodeText: "Pending",
     exitCodeOk: true,
     duration: "Pending",
@@ -310,6 +310,7 @@ export function ProjectOverview({
   const [steps, setSteps] = useState<StepInfo[]>(
     pipelineSteps && pipelineSteps.length > 0 ? pipelineSteps : INITIAL_STEPS
   );
+  const terminalOutputRef = useRef<HTMLPreElement | null>(null);
 
   // Sync live pipeline steps from parent SSE stream
   useEffect(() => {
@@ -331,6 +332,12 @@ export function ProjectOverview({
       }
     }
   }, [pipelineSteps]);
+
+  useEffect(() => {
+    if (terminalOutputRef.current) {
+      terminalOutputRef.current.scrollTop = terminalOutputRef.current.scrollHeight;
+    }
+  }, [steps, selectedStepIndex]);
 
   // Flatten files
   const allFiles = useMemo(() => {
@@ -391,6 +398,30 @@ export function ProjectOverview({
 
   const activeStep = steps[selectedStepIndex] || steps[0];
 
+  const upstreamStep =
+    activeStep.stepNumber === 2 || activeStep.stepNumber === 4
+      ? steps[selectedStepIndex - 1]
+      : undefined;
+
+  const isShowingUpstreamPending =
+    (activeStep.stepNumber === 2 || activeStep.stepNumber === 4) &&
+    activeStep.files.length === 0 &&
+    Boolean(upstreamStep && upstreamStep.files.length > 0);
+
+  const displayFiles =
+    isShowingUpstreamPending && upstreamStep ? upstreamStep.files : activeStep.files;
+
+  const triggerResolveWithAI = (stage: "migrate" | "lint", sourceStep: StepInfo) => {
+    if (!onResolveWithAI) return;
+    const targetHealerIndex = stage === "migrate" ? 1 : 3;
+    setSelectedStepIndex(targetHealerIndex);
+    setCurrentPage(1);
+    setIssueSearch("");
+    setSeverityFilter("all");
+    setActiveTab("errors");
+    onResolveWithAI(stage, sourceStep);
+  };
+
   const handleSelectStep = (idx: number) => {
     setSelectedStepIndex(idx);
     setCurrentPage(1);
@@ -406,7 +437,7 @@ export function ProjectOverview({
   // Filtered files & diagnostics (handles 100+ issues cleanly)
   const filteredFiles = useMemo(() => {
     const query = issueSearch.trim().toLowerCase();
-    return activeStep.files
+    return displayFiles
       .map((fileGroup) => {
         const matchingDiags = fileGroup.diagnostics.filter((d) => {
           const matchesSeverity =
@@ -431,19 +462,19 @@ export function ProjectOverview({
         };
       })
       .filter(Boolean) as FileReport[];
-  }, [activeStep.files, issueSearch, severityFilter]);
+  }, [displayFiles, issueSearch, severityFilter]);
 
   const totalCounts = useMemo(() => {
     let errors = 0;
     let warnings = 0;
-    for (const f of activeStep.files) {
+    for (const f of displayFiles) {
       for (const d of f.diagnostics) {
         if (d.severity === "error") errors++;
         else warnings++;
       }
     }
     return { errors, warnings, total: errors + warnings };
-  }, [activeStep.files]);
+  }, [displayFiles]);
 
   const totalPages = Math.max(1, Math.ceil(filteredFiles.length / FILES_PER_PAGE));
   const paginatedFiles = useMemo(() => {
@@ -467,7 +498,16 @@ export function ProjectOverview({
   };
 
   const handleOpenFile = (path: string) => {
-    const found = allFiles.find((f) => f.path === path);
+    const knownExts = [".blade.php", ".rade.rhp", ".blade.rhp", ".php", ".phtml", ".rhp"];
+    let stem = path;
+    for (const ext of knownExts) {
+      if (path.endsWith(ext)) {
+        stem = path.slice(0, -ext.length);
+        break;
+      }
+    }
+    const candidates = [path, ...knownExts.map((ext) => stem + ext)];
+    const found = allFiles.find((f) => candidates.includes(f.path));
     if (found) {
       onSelectFile(found);
     } else {
@@ -839,39 +879,8 @@ export function ProjectOverview({
                 </p>
               </div>
 
-              {/* Action + Clean Segmented Tabs */}
+              {/* Clean Segmented Tabs */}
               <div className="flex flex-wrap items-center gap-2.5">
-                {(activeStep.stepNumber === 1 || activeStep.stepNumber === 3) &&
-                  (isStepFailed(activeStep) ||
-                    activeStep.status === "issues" ||
-                    totalCounts.errors > 0 ||
-                    totalCounts.total > 0) &&
-                  onResolveWithAI && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onResolveWithAI(
-                          activeStep.stepNumber === 1 ? "migrate" : "lint",
-                          activeStep
-                        )
-                      }
-                      disabled={isBatchMigrating || Boolean(resolvingStage)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium transition-colors disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer shadow-sm"
-                    >
-                      {resolvingStage === (activeStep.stepNumber === 1 ? "migrate" : "lint") ? (
-                        <>
-                          <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-                          <span>Resolving with AI...</span>
-                        </>
-                      ) : (
-                        <>
-                          <Sparkles className="h-3.5 w-3.5" />
-                          <span>Resolve all with AI</span>
-                        </>
-                      )}
-                    </button>
-                  )}
-
                 <div className="flex items-center bg-[#0b0d12] p-1 rounded-lg border border-neutral-800 text-xs">
                   <button
                     type="button"
@@ -941,7 +950,7 @@ export function ProjectOverview({
           {/* TAB 1: SCALABLE ISSUES LIST */}
           {activeTab === "errors" && (
             <div className="flex-1 flex flex-col">
-              {activeStep.files.length > 0 && (
+              {displayFiles.length > 0 && (
                 <div className="px-5 py-3 border-b border-neutral-800/80 bg-[#0d0f15] flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-center gap-2 flex-1 min-w-[200px]">
                     <div className="relative flex-1 max-w-xs">
@@ -1035,14 +1044,28 @@ export function ProjectOverview({
                 </div>
               )}
 
-              {(activeStep.logs && activeStep.logs.length > 0 || activeStep.rawOutput) && (
+              {(activeStep.status === "running" || (activeStep.logs && activeStep.logs.length > 0) || activeStep.rawOutput) && (
                 <div className="border-b border-neutral-800/80 bg-[#090b10] px-5 py-3.5 space-y-2">
                   <div className="flex items-center justify-between text-[11px] font-mono text-neutral-400">
-                    <span>
-                      {showRawOutput && activeStep.rawOutput
-                        ? "Raw CLI Output"
-                        : `Command Output (${activeStep.logs?.length || 0} lines)`}
-                    </span>
+                    <div className="flex items-center gap-2">
+                      {activeStep.status === "running" ? (
+                        <span className="inline-flex items-center gap-1.5 text-emerald-400">
+                          <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                          <span>Live Terminal Output</span>
+                        </span>
+                      ) : (
+                        <span>
+                          {showRawOutput && activeStep.rawOutput
+                            ? "Raw CLI Output"
+                            : `Command Output (${activeStep.logs?.length || 0} lines)`}
+                        </span>
+                      )}
+                      {activeStep.status === "running" && (
+                        <span className="text-neutral-500">
+                          ({activeStep.logs?.length || 0} lines)
+                        </span>
+                      )}
+                    </div>
                     <div className="flex items-center gap-2">
                       {activeStep.rawOutput && (
                         <button
@@ -1064,26 +1087,151 @@ export function ProjectOverview({
                       </button>
                     </div>
                   </div>
-                  <pre className="text-xs font-mono text-neutral-300 whitespace-pre-wrap break-words max-h-64 overflow-y-auto leading-relaxed">
-                    {showRawOutput && activeStep.rawOutput
-                      ? activeStep.rawOutput
-                      : (activeStep.logs || []).join("\n")}
+                  <pre
+                    ref={terminalOutputRef}
+                    className={`text-xs font-mono whitespace-pre-wrap break-words overflow-y-auto leading-relaxed rounded-md bg-[#05070b] border border-neutral-800/70 p-3 ${
+                      activeStep.status === "running" ? "max-h-96 min-h-[160px]" : "max-h-64"
+                    }`}
+                  >
+                    {showRawOutput && activeStep.rawOutput ? (
+                      <span className="text-neutral-300">{activeStep.rawOutput}</span>
+                    ) : (
+                      <>
+                        {(activeStep.logs && activeStep.logs.length > 0
+                          ? activeStep.logs
+                          : [`$ ${activeStep.command}`]
+                        ).map((line, i) => {
+                          const colorClass = line.includes("[ERROR]")
+                            ? "text-rose-400"
+                            : line.includes("[WARN]")
+                            ? "text-amber-400"
+                            : line.includes("[MODIFIED]") || line.includes("[OK]") || line.includes("[DONE]")
+                            ? "text-emerald-400"
+                            : line.includes("[START]") || line.includes("[PHASE") || line.includes("[VERIFY")
+                            ? "text-sky-400"
+                            : "text-neutral-300";
+                          return (
+                            <div key={i} className={colorClass}>
+                              {line}
+                            </div>
+                          );
+                        })}
+                        {activeStep.status === "running" && (
+                          <div className="text-sky-400/80 mt-1 flex items-center gap-1.5">
+                            <span className="inline-block w-1.5 h-3.5 bg-emerald-400 animate-pulse" />
+                            <span className="text-[11px] text-neutral-500">Streaming live output...</span>
+                          </div>
+                        )}
+                      </>
+                    )}
                   </pre>
                 </div>
               )}
 
-              {paginatedFiles.length === 0 ? (
-                activeStep.status === "running" ? (
-                  <div className="p-10 text-center space-y-2">
-                    <RefreshCw className="h-6 w-6 text-sky-400 mx-auto animate-spin" />
-                    <div className="text-sm font-medium text-neutral-200">
-                      Running {activeStep.title}...
+              {(activeStep.stepNumber === 1 || activeStep.stepNumber === 3) &&
+                (isStepFailed(activeStep) ||
+                  activeStep.status === "issues" ||
+                  totalCounts.errors > 0 ||
+                  totalCounts.total > 0) &&
+                onResolveWithAI && (
+                  <div className="border-b border-violet-500/30 bg-violet-950/20 px-5 py-3 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-start sm:items-center gap-2.5 text-xs">
+                      <Sparkles className="h-4 w-4 text-violet-400 shrink-0 mt-0.5 sm:mt-0" />
+                      <div>
+                        <span className="font-medium text-violet-100">
+                          {displayFiles.length > 0
+                            ? `${displayFiles.length} flagged file${displayFiles.length === 1 ? "" : "s"} (${totalCounts.total} issue${totalCounts.total === 1 ? "" : "s"})`
+                            : "Step flagged issues"}
+                        </span>
+                        <span className="text-violet-300/80 ml-1.5">
+                          — Edit files manually below, or hand them off to{" "}
+                          <strong className="text-violet-200 font-medium">
+                            {activeStep.stepNumber === 1 ? "2. AI Migrate Healer" : "4. AI Lint Healer"}
+                          </strong>{" "}
+                          for automated resolution.
+                        </span>
+                      </div>
                     </div>
-                    <p className="text-xs text-neutral-500">
-                      Executing <code className="font-mono text-neutral-400">{activeStep.command}</code> across the project.
-                    </p>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        triggerResolveWithAI(
+                          activeStep.stepNumber === 1 ? "migrate" : "lint",
+                          activeStep
+                        )
+                      }
+                      disabled={isBatchMigrating || Boolean(resolvingStage)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium transition-colors disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer shadow-sm shrink-0"
+                    >
+                      {resolvingStage === (activeStep.stepNumber === 1 ? "migrate" : "lint") ? (
+                        <>
+                          <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                          <span>Resolving with AI...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Sparkles className="h-3.5 w-3.5" />
+                          <span>Resolve all with AI</span>
+                          <ArrowRight className="h-3.5 w-3.5" />
+                        </>
+                      )}
+                    </button>
                   </div>
-                ) : activeStep.logs && activeStep.logs.length > 0 && activeStep.files.length === 0 ? null : (
+                )}
+
+              {(activeStep.stepNumber === 2 || activeStep.stepNumber === 4) &&
+                upstreamStep &&
+                (upstreamStep.files.length > 0 || isStepFailed(upstreamStep)) &&
+                onResolveWithAI && (
+                  <div className="border-b border-violet-500/30 bg-violet-950/20 px-5 py-3 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-start sm:items-center gap-2.5 text-xs">
+                      {resolvingStage === (activeStep.stepNumber === 2 ? "migrate" : "lint") ||
+                      activeStep.status === "running" ? (
+                        <RefreshCw className="h-4 w-4 text-violet-400 animate-spin shrink-0 mt-0.5 sm:mt-0" />
+                      ) : (
+                        <Sparkles className="h-4 w-4 text-violet-400 shrink-0 mt-0.5 sm:mt-0" />
+                      )}
+                      <div>
+                        <span className="font-medium text-violet-100">
+                          {resolvingStage === (activeStep.stepNumber === 2 ? "migrate" : "lint") ||
+                          activeStep.status === "running"
+                            ? `${activeStep.title} is running...`
+                            : `${upstreamStep.files.length} flagged file${upstreamStep.files.length === 1 ? "" : "s"} queued from ${upstreamStep.title}`}
+                        </span>
+                        <span className="text-violet-300/80 ml-1.5">
+                          {resolvingStage === (activeStep.stepNumber === 2 ? "migrate" : "lint") ||
+                          activeStep.status === "running"
+                            ? "— Automated root-cause analysis and file healing in progress."
+                            : "— Run AI healing on these files or open any file below to edit manually."}
+                        </span>
+                      </div>
+                    </div>
+                    {resolvingStage !== (activeStep.stepNumber === 2 ? "migrate" : "lint") &&
+                      activeStep.status !== "running" && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            triggerResolveWithAI(
+                              activeStep.stepNumber === 2 ? "migrate" : "lint",
+                              upstreamStep
+                            )
+                          }
+                          disabled={isBatchMigrating || Boolean(resolvingStage)}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium transition-colors disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer shadow-sm shrink-0"
+                        >
+                          <Sparkles className="h-3.5 w-3.5" />
+                          <span>
+                            {activeStep.stepNumber === 2
+                              ? "Start AI Migrate Healer"
+                              : "Start AI Lint Healer"}
+                          </span>
+                        </button>
+                      )}
+                  </div>
+                )}
+
+              {paginatedFiles.length === 0 ? (
+                activeStep.status === "running" ? null : activeStep.logs && activeStep.logs.length > 0 && displayFiles.length === 0 ? null : (
                   <div className="p-10 text-center space-y-1.5">
                     {activeStep.status === "skipped" ? (
                       <AlertCircle className="h-6 w-6 text-neutral-500 mx-auto opacity-80" />
@@ -1091,7 +1239,7 @@ export function ProjectOverview({
                       <CheckCircle2 className="h-6 w-6 text-emerald-400 mx-auto opacity-80" />
                     )}
                     <div className="text-sm font-medium text-neutral-200">
-                      {activeStep.files.length === 0
+                      {displayFiles.length === 0
                         ? activeStep.status === "queued"
                           ? hasManifest === true
                             ? "Step queued — click Migrate Project to run"
@@ -1102,7 +1250,7 @@ export function ProjectOverview({
                         : "No matching issues"}
                     </div>
                     <p className="text-xs text-neutral-500">
-                      {activeStep.files.length === 0
+                      {displayFiles.length === 0
                         ? activeStep.status === "queued"
                           ? hasManifest === true
                             ? "Click Migrate Project above to start the 3-stage pipeline."
@@ -1144,6 +1292,14 @@ export function ProjectOverview({
                             <span className="text-[11px] font-mono text-neutral-500 shrink-0">
                               ({issueCount})
                             </span>
+                            {isShowingUpstreamPending && (
+                              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-300 border border-violet-500/30 shrink-0">
+                                {resolvingStage ===
+                                (activeStep.stepNumber === 2 ? "migrate" : "lint")
+                                  ? "Healing..."
+                                  : "Queued for AI"}
+                              </span>
+                            )}
                           </div>
 
                           <div className="flex items-center gap-3 shrink-0 text-[11px] font-mono">
