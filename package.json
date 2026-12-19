@@ -3,10 +3,10 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "next dev",
-    "dev:all": "./run.sh",
-    "build": "next build",
-    "start": "next start",
+    "dev": "node init && next dev",
+    "dev:all": "node init && ./run.sh",
+    "build": "node init && next build",
+    "start": "node init && next start",
     "lint": "next lint"
   },
   "dependencies": {
